@@ -1,0 +1,14 @@
+.vibe-wise/
+.sensible-vibes/
+
+.env
+.env.*
+!.env.example
+*.pem
+
+node_modules/
+__pycache__/
+.venv/
+venv/
+dist/
+build/
