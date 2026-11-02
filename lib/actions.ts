@@ -1,0 +1,246 @@
+import { getProtocol } from "./domain";
+import type {
+  Assessment,
+  Athlete,
+  ConsentScopes,
+  DB,
+  Method,
+  Session,
+  Sex,
+  TestCode,
+  Validity,
+} from "./types";
+
+/**
+ * Pure updates for the on-device record.
+ * A later Supabase sync should write these same entities.
+ * saveAttempt never sets media.cloudPath. Upload belongs in a sync adapter,
+ * and only after consent.
+ */
+
+function uid(): string {
+  return crypto.randomUUID();
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function audit(actor: string, action: string, entity: string, entityId: string) {
+  return { id: uid(), actor, action, entity, entityId, at: now() };
+}
+
+function nextExternalId(athletes: Athlete[]): string {
+  const numbers = athletes.map((athlete) => {
+    const match = /ATH-(\d+)/.exec(athlete.externalId);
+    return match ? Number(match[1]) : 0;
+  });
+  const next = Math.max(0, ...numbers) + 1;
+  return `ATH-${String(next).padStart(3, "0")}`;
+}
+
+export function signIn(db: DB, session: Session): DB {
+  return {
+    ...db,
+    session,
+    audit: [...db.audit, audit(session.name, "sign-in", "session", session.role)],
+  };
+}
+
+export function signOut(db: DB): DB {
+  if (!db.session) return { ...db, session: null };
+  return {
+    ...db,
+    session: null,
+    audit: [...db.audit, audit(db.session.name, "sign-out", "session", db.session.role)],
+  };
+}
+
+export function createAthlete(
+  db: DB,
+  input: {
+    id: string;
+    name: string;
+    dob: string;
+    sex: Sex;
+    organisation: string;
+    guardianName: string;
+    actor: string;
+  },
+): DB {
+  const stamp = now();
+  const athlete: Athlete = {
+    id: input.id,
+    externalId: nextExternalId(db.athletes),
+    name: input.name.trim(),
+    dob: input.dob,
+    sex: input.sex,
+    organisation: input.organisation.trim(),
+    guardianName: input.guardianName.trim(),
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  return {
+    ...db,
+    athletes: [...db.athletes, athlete],
+    audit: [...db.audit, audit(input.actor, "create", "athlete", athlete.id)],
+  };
+}
+
+export function updateAthlete(
+  db: DB,
+  input: {
+    id: string;
+    name: string;
+    dob: string;
+    sex: Sex;
+    organisation: string;
+    guardianName: string;
+    actor: string;
+  },
+): DB {
+  const current = db.athletes.find((athlete) => athlete.id === input.id);
+  if (!current) return db;
+  const next: Athlete = {
+    ...current,
+    name: input.name.trim(),
+    dob: input.dob,
+    sex: input.sex,
+    organisation: input.organisation.trim(),
+    guardianName: input.guardianName.trim(),
+    updatedAt: now(),
+  };
+  return {
+    ...db,
+    athletes: db.athletes.map((athlete) => (athlete.id === input.id ? next : athlete)),
+    audit: [...db.audit, audit(input.actor, "update", "athlete", input.id)],
+  };
+}
+
+export function grantConsent(
+  db: DB,
+  input: {
+    id: string;
+    athleteId: string;
+    grantedBy: string;
+    scopes: ConsentScopes;
+    actor: string;
+  },
+): DB {
+  if (!input.scopes.capture || !input.scopes.storage || !input.scopes.analysis) return db;
+  if (!input.grantedBy.trim()) return db;
+  const existing = db.consents.find((item) => item.athleteId === input.athleteId);
+  const row = {
+    id: existing?.id ?? input.id,
+    athleteId: input.athleteId,
+    grantedBy: input.grantedBy.trim(),
+    scopes: input.scopes,
+    grantedAt: now(),
+    revokedAt: null,
+  };
+  const consents = existing
+    ? db.consents.map((item) => (item.athleteId === input.athleteId ? row : item))
+    : [...db.consents, row];
+  return {
+    ...db,
+    consents,
+    audit: [...db.audit, audit(input.actor, "grant", "consent", row.id)],
+  };
+}
+
+export function revokeConsent(db: DB, athleteId: string, actor: string): DB {
+  const existing = db.consents.find((item) => item.athleteId === athleteId);
+  if (!existing) return db;
+  const row = { ...existing, revokedAt: now() };
+  return {
+    ...db,
+    consents: db.consents.map((item) => (item.athleteId === athleteId ? row : item)),
+    audit: [...db.audit, audit(actor, "revoke", "consent", row.id)],
+  };
+}
+
+export function saveAttempt(
+  db: DB,
+  input: {
+    id: string;
+    assessmentId: string | null;
+    newAssessmentId: string;
+    athleteId: string;
+    assessorName: string;
+    testCode: TestCode;
+    variantLabel: string;
+    deviceInfo: string;
+    value: number | null;
+    confidence: number | null;
+    validity: Validity;
+    method: Method;
+    invalidReason: string | null;
+    feedback: string | null;
+    durationMs: number | null;
+    modelVersion: string | null;
+    mediaId: string | null;
+  },
+): DB {
+  const protocol = getProtocol(input.testCode);
+  if (!protocol) return db;
+
+  let assessmentId = input.assessmentId;
+  let assessments = db.assessments;
+  const found = assessmentId ? assessments.find((item) => item.id === assessmentId) : undefined;
+  if (!found) {
+    assessmentId = input.newAssessmentId;
+    const created: Assessment = {
+      id: assessmentId,
+      athleteId: input.athleteId,
+      assessorName: input.assessorName,
+      testCode: input.testCode,
+      variantLabel: input.variantLabel,
+      deviceInfo: input.deviceInfo,
+      capturedAt: now(),
+      syncStatus: "queued",
+      conflict: false,
+    };
+    assessments = [...assessments, created];
+  }
+
+  const existing = db.attempts.filter((item) => item.assessmentId === assessmentId);
+  if (existing.length >= protocol.attempts) return db;
+
+  const attempt = {
+    id: input.id,
+    assessmentId: assessmentId!,
+    index: existing.length + 1,
+    value: input.value,
+    unit: protocol.unit,
+    confidence: input.confidence,
+    validity: input.validity,
+    method: input.method,
+    invalidReason: input.invalidReason,
+    feedback: input.feedback,
+    durationMs: input.durationMs,
+    modelVersion: input.modelVersion,
+    createdAt: now(),
+  };
+
+  const media =
+    input.method === "ai" && input.mediaId
+      ? [
+          ...db.media,
+          {
+            id: input.mediaId,
+            attemptId: attempt.id,
+            localRef: `local://attempts/${attempt.id}`,
+            cloudPath: null,
+            uploadedAt: null,
+          },
+        ]
+      : db.media;
+
+  return {
+    ...db,
+    assessments,
+    attempts: [...db.attempts, attempt],
+    media,
+    audit: [...db.audit, audit(input.assessorName, "record", "attempt", attempt.id)],
+  };
+}
