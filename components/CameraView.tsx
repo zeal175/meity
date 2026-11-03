@@ -1,21 +1,22 @@
 "use client";
 
 /**
- * CameraView – drop-in replacement for the bare <video> + <FrameCorners> block
- * in the assessment capture step.
- *
- * Adds:
- *  1. Front / Rear camera toggle button
- *  2. MediaPipe Pose real-time skeleton overlay (canvas drawn on top of video)
+ * CameraView – camera preview with:
+ *  1. Front / Rear camera toggle
+ *  2. MediaPipe Pose real-time skeleton overlay
  *  3. Human-silhouette positioning guide
- *  4. Alignment status indicator (GREEN / YELLOW / RED) + guidance messages
+ *  4. Alignment status (GREEN / YELLOW / RED) + guidance messages
+ *  5. Debug panel (pose status, landmark count, fps)
  *
- * Rules:
- *  – Does NOT modify any other component or page.
- *  – Preserves the existing videoRef contract: the parent still owns the <video>
- *    element ref so it can stop/start the stream exactly as before.
- *  – The parent passes `cameraState` ("off"|"live"|"blocked") and
- *    `onStreamReady` so it can remain in control of the stream lifecycle.
+ * KEY FIX over previous version:
+ *  – Canvas pixel dimensions are set to the canvas's DISPLAY size (via
+ *    getBoundingClientRect), NOT to the raw video resolution. This ensures
+ *    landmark coordinates (normalised 0-1) map exactly onto visible pixels.
+ *  – objectFit:"cover" is applied only to <video>; canvas fills the same
+ *    container and coordinates are remapped to match the cropped video view.
+ *  – Draw loop runs independently of poseReady so debug info always shows.
+ *  – aliveRef never set false on effect cleanup so Strict-Mode double-mount
+ *    doesn't kill the loop.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -24,191 +25,205 @@ import { FrameCorners } from "./Icons";
 // ─── MediaPipe landmark indices ───────────────────────────────────────────────
 const LM = {
   NOSE: 0,
+  L_EYE_INNER: 1,  L_EYE: 2,  L_EYE_OUTER: 3,
+  R_EYE_INNER: 4,  R_EYE: 5,  R_EYE_OUTER: 6,
+  L_EAR: 7,  R_EAR: 8,
+  MOUTH_L: 9, MOUTH_R: 10,
   L_SHOULDER: 11, R_SHOULDER: 12,
   L_ELBOW: 13,    R_ELBOW: 14,
   L_WRIST: 15,    R_WRIST: 16,
+  L_PINKY: 17,    R_PINKY: 18,
+  L_INDEX: 19,    R_INDEX: 20,
+  L_THUMB: 21,    R_THUMB: 22,
   L_HIP: 23,      R_HIP: 24,
   L_KNEE: 25,     R_KNEE: 26,
   L_ANKLE: 27,    R_ANKLE: 28,
+  L_HEEL: 29,     R_HEEL: 30,
+  L_FOOT: 31,     R_FOOT: 32,
 } as const;
 
-// Skeleton connections to draw
+// Required skeleton connections
 const CONNECTIONS: [number, number][] = [
+  // Head
   [LM.NOSE, LM.L_SHOULDER], [LM.NOSE, LM.R_SHOULDER],
+  // Shoulders
   [LM.L_SHOULDER, LM.R_SHOULDER],
+  // Left arm
   [LM.L_SHOULDER, LM.L_ELBOW], [LM.L_ELBOW, LM.L_WRIST],
+  // Right arm
   [LM.R_SHOULDER, LM.R_ELBOW], [LM.R_ELBOW, LM.R_WRIST],
-  [LM.L_SHOULDER, LM.L_HIP],  [LM.R_SHOULDER, LM.R_HIP],
+  // Torso
+  [LM.L_SHOULDER, LM.L_HIP], [LM.R_SHOULDER, LM.R_HIP],
   [LM.L_HIP, LM.R_HIP],
+  // Left leg
   [LM.L_HIP, LM.L_KNEE], [LM.L_KNEE, LM.L_ANKLE],
+  // Right leg
   [LM.R_HIP, LM.R_KNEE], [LM.R_KNEE, LM.R_ANKLE],
+];
+
+// Landmark dots to render (subset of key joints)
+const DOT_INDICES = [
+  LM.NOSE,
+  LM.L_SHOULDER, LM.R_SHOULDER,
+  LM.L_ELBOW,    LM.R_ELBOW,
+  LM.L_WRIST,    LM.R_WRIST,
+  LM.L_HIP,      LM.R_HIP,
+  LM.L_KNEE,     LM.R_KNEE,
+  LM.L_ANKLE,    LM.R_ANKLE,
 ];
 
 type AlignStatus = "green" | "yellow" | "red";
 
 interface PoseLandmark {
-  x: number; y: number; z: number; visibility?: number;
+  x: number;
+  y: number;
+  z: number;
+  visibility?: number;
 }
 
-// ─── Helper: compute alignment from landmarks ────────────────────────────────
-function computeAlignment(
-  landmarks: PoseLandmark[],
-  canvasW: number,
-  canvasH: number,
-): { status: AlignStatus; message: string } {
-  const VIS_THRESHOLD = 0.5;
-  const requiredIndices = [
-    LM.NOSE, LM.L_SHOULDER, LM.R_SHOULDER,
-    LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE,
-    LM.L_ANKLE, LM.R_ANKLE,
-  ];
+// ─── Alignment logic ─────────────────────────────────────────────────────────
+function computeAlignment(lms: PoseLandmark[]): { status: AlignStatus; message: string } {
+  const vis = (i: number) => lms[i]?.visibility ?? 0;
+  const VT = 0.45;
 
-  const visible = requiredIndices.filter(
-    (i) => (landmarks[i]?.visibility ?? 0) > VIS_THRESHOLD,
-  );
+  const keyJoints = [LM.L_SHOULDER, LM.R_SHOULDER, LM.L_HIP, LM.R_HIP];
+  const visibleKey = keyJoints.filter((i) => vis(i) > VT).length;
 
-  if (visible.length < 5) {
-    return { status: "red", message: "Keep your full body visible" };
-  }
+  if (visibleKey < 2) return { status: "red", message: "Keep your full body visible" };
 
-  const nose = landmarks[LM.NOSE];
-  const lShoulder = landmarks[LM.L_SHOULDER];
-  const rShoulder = landmarks[LM.R_SHOULDER];
-  const lAnkle = landmarks[LM.L_ANKLE];
-  const rAnkle = landmarks[LM.R_ANKLE];
+  const lSx = lms[LM.L_SHOULDER]?.x ?? 0.5;
+  const rSx = lms[LM.R_SHOULDER]?.x ?? 0.5;
+  const midX = (lSx + rSx) / 2;
 
-  // Pixel coords
-  const nosePx    = { x: nose.x * canvasW,    y: nose.y * canvasH };
-  const lAnklePx  = { x: lAnkle?.x * canvasW, y: lAnkle?.y * canvasH };
-  const rAnklePx  = { x: rAnkle?.x * canvasW, y: rAnkle?.y * canvasH };
-  const shoulderMidX = ((lShoulder?.x ?? 0.5) + (rShoulder?.x ?? 0.5)) / 2;
+  if (midX < 0.28) return { status: "yellow", message: "Move slightly right" };
+  if (midX > 0.72) return { status: "yellow", message: "Move slightly left" };
 
-  // Centre check: shoulder midpoint should be in middle third of frame
-  const centreZone = { left: 0.3, right: 0.7 };
-  if (shoulderMidX < centreZone.left)
-    return { status: "yellow", message: "Move slightly right" };
-  if (shoulderMidX > centreZone.right)
-    return { status: "yellow", message: "Move slightly left" };
+  const noseY = lms[LM.NOSE]?.y ?? 0.5;
+  if (noseY < 0.06) return { status: "yellow", message: "Move backward" };
 
-  // Head too high (too close)
-  if (nosePx.y < canvasH * 0.05)
-    return { status: "yellow", message: "Move backward" };
+  const lAnkVis = vis(LM.L_ANKLE) > VT;
+  const rAnkVis = vis(LM.R_ANKLE) > VT;
+  if (!lAnkVis && !rAnkVis) return { status: "yellow", message: "Move closer" };
 
-  // Ankles not visible or too low (too far / cut off)
-  const ankleVis =
-    (lAnkle?.visibility ?? 0) > VIS_THRESHOLD ||
-    (rAnkle?.visibility ?? 0) > VIS_THRESHOLD;
-  if (!ankleVis) return { status: "yellow", message: "Move closer" };
+  const ankY = Math.max(lms[LM.L_ANKLE]?.y ?? 0, lms[LM.R_ANKLE]?.y ?? 0);
+  if (ankY < 0.6) return { status: "yellow", message: "Move closer" };
 
-  // Ankles near bottom edge → good
-  const ankleY = Math.max(lAnklePx?.y ?? 0, rAnklePx?.y ?? 0);
-  if (ankleY < canvasH * 0.6)
-    return { status: "yellow", message: "Move closer" };
+  const shoulderY = ((lms[LM.L_SHOULDER]?.y ?? 0) + (lms[LM.R_SHOULDER]?.y ?? 0)) / 2;
+  const hipY = ((lms[LM.L_HIP]?.y ?? 0) + (lms[LM.R_HIP]?.y ?? 0)) / 2;
+  if (hipY - shoulderY < 0.1) return { status: "yellow", message: "Stand straight" };
 
-  // Body not upright (shoulder/hip vertical ratio off)
-  const lHip  = landmarks[LM.L_HIP];
-  const rHip  = landmarks[LM.R_HIP];
-  if (lHip && rHip && lShoulder && rShoulder) {
-    const shoulderY = ((lShoulder.y + rShoulder.y) / 2) * canvasH;
-    const hipY      = ((lHip.y    + rHip.y)    / 2) * canvasH;
-    if (hipY - shoulderY < canvasH * 0.1)
-      return { status: "yellow", message: "Stand straight" };
-  }
-
-  if (visible.length < requiredIndices.length)
+  const totalVis = DOT_INDICES.filter((i) => vis(i) > VT).length;
+  if (totalVis < DOT_INDICES.length * 0.8)
     return { status: "yellow", message: "Position yourself in the center" };
 
-  return { status: "green", message: "Alignment correct" };
+  return { status: "green", message: "Alignment correct ✓" };
 }
 
-// ─── Silhouette SVG guide ────────────────────────────────────────────────────
+// ─── SVG silhouette ───────────────────────────────────────────────────────────
 function SilhouetteGuide() {
   return (
     <svg
       aria-hidden="true"
       style={{
-        position: "absolute", inset: 0, width: "100%", height: "100%",
+        position: "absolute", inset: 0,
+        width: "100%", height: "100%",
         pointerEvents: "none", zIndex: 1,
       }}
       viewBox="0 0 100 75"
       preserveAspectRatio="xMidYMid meet"
     >
-      {/* Head */}
-      <ellipse cx="50" cy="11" rx="5" ry="6" stroke="rgba(255,255,255,0.25)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" />
-      {/* Torso */}
-      <rect x="43" y="17" width="14" height="22" rx="3" stroke="rgba(255,255,255,0.20)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" />
-      {/* Left arm */}
-      <path d="M43 19 Q37 26 36 33" stroke="rgba(255,255,255,0.20)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
-      {/* Right arm */}
-      <path d="M57 19 Q63 26 64 33" stroke="rgba(255,255,255,0.20)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
-      {/* Left leg */}
-      <path d="M47 39 Q45 52 44 65" stroke="rgba(255,255,255,0.20)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
-      {/* Right leg */}
-      <path d="M53 39 Q55 52 56 65" stroke="rgba(255,255,255,0.20)" strokeWidth="0.6" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
+      <ellipse cx="50" cy="10" rx="4.5" ry="5.5" stroke="rgba(255,255,255,0.22)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" />
+      <rect x="44" y="16" width="12" height="20" rx="3" stroke="rgba(255,255,255,0.18)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" />
+      <path d="M44 18 Q38 25 37 32" stroke="rgba(255,255,255,0.18)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
+      <path d="M56 18 Q62 25 63 32" stroke="rgba(255,255,255,0.18)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
+      <path d="M48 36 Q46 52 45 66" stroke="rgba(255,255,255,0.18)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
+      <path d="M52 36 Q54 52 55 66" stroke="rgba(255,255,255,0.18)" strokeWidth="0.5" fill="none" strokeDasharray="2 1.5" strokeLinecap="round" />
     </svg>
   );
 }
 
-// ─── Camera-flip icon ─────────────────────────────────────────────────────────
 function IconFlipCamera() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M20 7h-3.5l-1.5-2h-6L7.5 7H4a1 1 0 00-1 1v11a1 1 0 001 1h16a1 1 0 001-1V8a1 1 0 00-1-1z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      <path d="M12 10v6M9.5 13.5L12 16l2.5-2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M20 5h-3.2L15 3H9L7.2 5H4a1 1 0 00-1 1v13a1 1 0 001 1h16a1 1 0 001-1V6a1 1 0 00-1-1z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      <path d="M12 9v7M9 13l3 3 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
-// ─── Status colours ───────────────────────────────────────────────────────────
-const STATUS_COLOUR: Record<AlignStatus, string> = {
+const STATUS_COLOR: Record<AlignStatus, string> = {
   green:  "#22c55e",
   yellow: "#f59e0b",
   red:    "#ef4444",
 };
 const STATUS_BG: Record<AlignStatus, string> = {
-  green:  "rgba(34,197,94,0.15)",
-  yellow: "rgba(245,158,11,0.15)",
-  red:    "rgba(239,68,68,0.15)",
+  green:  "rgba(34,197,94,0.18)",
+  yellow: "rgba(245,158,11,0.18)",
+  red:    "rgba(239,68,68,0.18)",
 };
 
-// ─── Main component ───────────────────────────────────────────────────────────
-export interface CameraViewHandle {
-  videoElement: HTMLVideoElement | null;
-}
-
+// ─── Props ────────────────────────────────────────────────────────────────────
 export interface CameraViewProps {
-  /** Passed from parent – same ref the parent uses to start/stop stream */
   videoRef: React.RefObject<HTMLVideoElement | null>;
   cameraState: "off" | "live" | "blocked";
   onCameraState: (state: "off" | "live" | "blocked") => void;
 }
 
+// ─── Main component ───────────────────────────────────────────────────────────
 export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasRef   = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
-  const [poseReady, setPoseReady] = useState(false);
   const [alignment, setAlignment] = useState<{ status: AlignStatus; message: string }>({
-    status: "yellow", message: "Position yourself in the center",
+    status: "yellow", message: "Enable camera to begin",
   });
-  const poseRef = useRef<{
-    detectForVideo: (video: HTMLVideoElement, ts: number) => { landmarks: PoseLandmark[][] };
+
+  // Debug state
+  const [debugInfo, setDebugInfo] = useState({
+    poseStatus: "Loading MediaPipe…",
+    landmarks: 0,
+    fps: 0,
+    frameCount: 0,
+  });
+
+  // Internal refs (not state — avoid re-render churn)
+  const poseRef       = useRef<{
+    detectForVideo: (
+      video: HTMLVideoElement,
+      ts: number,
+    ) => { landmarks: PoseLandmark[][] };
   } | null>(null);
-  const rafRef   = useRef<number>(0);
-  const aliveRef = useRef(true);
+  const poseStatusRef = useRef<string>("Loading MediaPipe…");
+  const rafRef        = useRef<number>(0);
+  const runningRef    = useRef(false);
+  const lastTsRef     = useRef(0);
+  const fpsCountRef   = useRef(0);
+  const fpsTimerRef   = useRef(0);
 
-  // ── Load MediaPipe PoseLandmarker lazily ──────────────────────────────────
+  // ── Load MediaPipe once ────────────────────────────────────────────────────
   useEffect(() => {
-    aliveRef.current = true;
-    let cancelled = false;
+    // Guard: don't load twice (React Strict Mode double-invoke)
+    if (poseRef.current) return;
 
-    async function loadMediaPipe() {
+    let mounted = true;
+
+    async function load() {
       try {
+        poseStatusRef.current = "Importing @mediapipe/tasks-vision…";
+
         const { PoseLandmarker, FilesetResolver } =
           await import("@mediapipe/tasks-vision");
 
+        if (!mounted) return;
+        poseStatusRef.current = "Fetching WASM fileset…";
+
         const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm",
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
         );
+
+        if (!mounted) return;
+        poseStatusRef.current = "Loading pose model…";
+
         const landmarker = await PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath:
@@ -217,88 +232,171 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
           },
           runningMode: "VIDEO",
           numPoses: 1,
-          minPoseDetectionConfidence: 0.5,
-          minPosePresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
+          minPoseDetectionConfidence: 0.45,
+          minPosePresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
         });
 
-        if (!cancelled) {
-          poseRef.current = landmarker as typeof poseRef.current;
-          setPoseReady(true);
-        }
-      } catch {
-        // MediaPipe failed (e.g. no network). Skeleton overlay simply won't show.
+        if (!mounted) return;
+        poseRef.current = landmarker as typeof poseRef.current;
+        poseStatusRef.current = "✅ Pose ready";
+        setDebugInfo((d) => ({ ...d, poseStatus: "✅ Pose ready" }));
+      } catch (err) {
+        if (!mounted) return;
+        const msg = `❌ MediaPipe error: ${err instanceof Error ? err.message : String(err)}`;
+        poseStatusRef.current = msg;
+        setDebugInfo((d) => ({ ...d, poseStatus: msg }));
       }
     }
 
-    loadMediaPipe();
-    return () => { cancelled = true; aliveRef.current = false; };
+    load();
+    return () => { mounted = false; };
   }, []);
 
-  // ── Draw loop: run pose on each animation frame ───────────────────────────
+  // ── Main draw loop ─────────────────────────────────────────────────────────
   const drawLoop = useCallback(() => {
-    if (!aliveRef.current) return;
-    const video  = videoRef.current;
-    const canvas = canvasRef.current;
-    const pose   = poseRef.current;
+    if (!runningRef.current) return;
 
-    if (!video || !canvas || video.readyState < 2) {
+    const video     = videoRef.current;
+    const canvas    = canvasRef.current;
+    const container = containerRef.current;
+
+    if (!video || !canvas || !container) {
       rafRef.current = requestAnimationFrame(drawLoop);
       return;
     }
 
-    const { videoWidth: vw, videoHeight: vh } = video;
-    if (vw === 0 || vh === 0) {
+    if (video.readyState < 2 || video.paused) {
       rafRef.current = requestAnimationFrame(drawLoop);
       return;
     }
 
-    // Match canvas to video dimensions
-    if (canvas.width !== vw || canvas.height !== vh) {
-      canvas.width  = vw;
-      canvas.height = vh;
+    // ── Step 1: size canvas to its CSS display dimensions ──
+    // This is the critical fix: canvas pixel space = displayed pixel space.
+    const rect = canvas.getBoundingClientRect();
+    const dw = Math.round(rect.width);
+    const dh = Math.round(rect.height);
+    if (dw === 0 || dh === 0) {
+      rafRef.current = requestAnimationFrame(drawLoop);
+      return;
+    }
+    if (canvas.width !== dw || canvas.height !== dh) {
+      canvas.width  = dw;
+      canvas.height = dh;
     }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) { rafRef.current = requestAnimationFrame(drawLoop); return; }
 
-    ctx.clearRect(0, 0, vw, vh);
+    ctx.clearRect(0, 0, dw, dh);
+
+    // ── Step 2: run pose detection ──
+    const now = performance.now();
+    // MediaPipe requires strictly increasing timestamps
+    if (now <= lastTsRef.current) {
+      rafRef.current = requestAnimationFrame(drawLoop);
+      return;
+    }
+    lastTsRef.current = now;
+
+    const pose = poseRef.current;
+    let detectedCount = 0;
 
     if (pose) {
       try {
-        const result = pose.detectForVideo(video, performance.now());
-        if (result.landmarks?.length > 0) {
+        const result = pose.detectForVideo(video, now);
+        if (result?.landmarks?.length > 0) {
           const lms = result.landmarks[0] as PoseLandmark[];
-          drawSkeleton(ctx, lms, vw, vh);
-          setAlignment(computeAlignment(lms, vw, vh));
+          detectedCount = lms.filter((l) => (l.visibility ?? 0) > 0.1).length;
+
+          // ── Step 3: map normalised coordinates → canvas display pixels ──
+          // For object-fit:cover the video may be cropped. We correct for that.
+          const vAspect = video.videoWidth / video.videoHeight;
+          const cAspect = dw / dh;
+
+          let scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0;
+          if (vAspect > cAspect) {
+            // Video wider than container → cropped left/right
+            scaleY  = dh / video.videoHeight;
+            scaleX  = scaleY;
+            offsetX = (dw - video.videoWidth * scaleX) / 2;
+            offsetY = 0;
+          } else {
+            // Video taller than container → cropped top/bottom
+            scaleX  = dw / video.videoWidth;
+            scaleY  = scaleX;
+            offsetX = 0;
+            offsetY = (dh - video.videoHeight * scaleY) / 2;
+          }
+
+          // Front camera: mirror x
+          const mirror = facingMode === "user";
+
+          function lx(nx: number) {
+            const raw = mirror ? 1 - nx : nx;
+            return raw * video.videoWidth * scaleX + offsetX;
+          }
+          function ly(ny: number) {
+            return ny * video.videoHeight * scaleY + offsetY;
+          }
+
+          drawSkeleton(ctx, lms, lx, ly, dw);
+          setAlignment(computeAlignment(lms));
         } else {
-          setAlignment({ status: "red", message: "Keep your full body visible" });
+          setAlignment({ status: "red", message: "No person detected" });
         }
-      } catch {
-        // Silently skip a bad frame
+      } catch (err) {
+        poseStatusRef.current = `⚠ detect error: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
 
-    rafRef.current = requestAnimationFrame(drawLoop);
-  }, [videoRef]);
+    // ── FPS counter ──
+    fpsCountRef.current += 1;
+    const elapsed = now - fpsTimerRef.current;
+    if (elapsed >= 1000) {
+      const fps = Math.round((fpsCountRef.current * 1000) / elapsed);
+      fpsCountRef.current = 0;
+      fpsTimerRef.current = now;
+      setDebugInfo({
+        poseStatus: poseStatusRef.current,
+        landmarks:  detectedCount,
+        fps,
+        frameCount: Math.round(now / 1000),
+      });
+    }
 
-  // Start/stop the draw loop based on camera state
+    rafRef.current = requestAnimationFrame(drawLoop);
+  }, [videoRef, facingMode]);
+
+  // ── Start/stop loop when camera goes live ──────────────────────────────────
   useEffect(() => {
-    if (cameraState === "live" && poseReady) {
+    if (cameraState === "live") {
+      runningRef.current = true;
+      fpsTimerRef.current = performance.now();
+      fpsCountRef.current = 0;
       rafRef.current = requestAnimationFrame(drawLoop);
     } else {
+      runningRef.current = false;
       cancelAnimationFrame(rafRef.current);
+      // Clear canvas
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      setAlignment({ status: "yellow", message: "Enable camera to begin" });
     }
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [cameraState, poseReady, drawLoop]);
+    return () => {
+      runningRef.current = false;
+      cancelAnimationFrame(rafRef.current);
+    };
+  }, [cameraState, drawLoop]);
 
-  // ── Camera switch ─────────────────────────────────────────────────────────
+  // ── Camera switch ──────────────────────────────────────────────────────────
   async function switchCamera() {
     const next: "environment" | "user" =
       facingMode === "environment" ? "user" : "environment";
-    setFacingMode(next);
 
-    // Stop current stream
     const video = videoRef.current;
     if (video?.srcObject instanceof MediaStream) {
       video.srcObject.getTracks().forEach((t) => t.stop());
@@ -307,22 +405,24 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: next },
+        video: { facingMode: { ideal: next } },
         audio: false,
       });
       if (video) {
         video.srcObject = stream;
         await video.play();
       }
+      setFacingMode(next);
       onCameraState("live");
     } catch {
       onCameraState("blocked");
     }
   }
 
-  // ─── Render ───────────────────────────────────────────────────────────────
+  // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div
+      ref={containerRef}
       style={{
         position: "relative",
         background: "var(--frame)",
@@ -331,97 +431,123 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
         overflow: "hidden",
         display: "grid",
         placeItems: "center",
+        marginTop: 24,
       }}
     >
-      {/* Live video */}
+      {/* Live video – mirrored for front camera */}
       <video
         ref={videoRef as React.RefObject<HTMLVideoElement>}
         playsInline
         muted
-        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+        style={{
+          position: "absolute", inset: 0,
+          width: "100%", height: "100%",
+          objectFit: "cover",
+          transform: facingMode === "user" ? "scaleX(-1)" : "none",
+        }}
       />
 
-      {/* Pose skeleton canvas */}
+      {/* Skeleton canvas – same display size as container, z above video */}
       <canvas
         ref={canvasRef}
         aria-hidden="true"
         style={{
-          position: "absolute", inset: 0, width: "100%", height: "100%",
-          objectFit: "cover", pointerEvents: "none", zIndex: 2,
+          position: "absolute", inset: 0,
+          width: "100%", height: "100%",
+          pointerEvents: "none",
+          zIndex: 2,
         }}
       />
 
-      {/* Silhouette positioning guide */}
+      {/* Faint silhouette guide */}
       <SilhouetteGuide />
 
-      {/* Frame corner decorations */}
+      {/* Frame corners decoration */}
       <FrameCorners />
 
-      {/* Placeholder when camera is off */}
+      {/* Offline placeholder text */}
       {cameraState !== "live" && (
         <p
           style={{
             position: "relative", zIndex: 3,
-            maxWidth: "36ch", textAlign: "center",
+            maxWidth: "32ch", textAlign: "center",
             padding: 24, lineHeight: 1.5,
-            color: "rgba(244,241,235,0.86)",
+            color: "rgba(230,244,230,0.8)",
+            fontSize: 14,
           }}
         >
           {cameraState === "blocked"
-            ? "Camera unavailable. You can still finish the flow. This build does not read the frames."
+            ? "Camera access denied. You can still enter results manually."
             : "The preview stays on this device. Nothing is uploaded."}
         </p>
       )}
 
-      {/* ── Alignment indicator (shown only when live) ── */}
+      {/* Debug panel – top-left, always visible when camera is live */}
+      {cameraState === "live" && (
+        <div
+          style={{
+            position: "absolute", top: 8, left: 8, zIndex: 6,
+            background: "rgba(0,0,0,0.65)",
+            borderRadius: 8, padding: "5px 8px",
+            fontSize: 10, lineHeight: 1.6,
+            color: "#a3e635", fontFamily: "monospace",
+            pointerEvents: "none",
+            backdropFilter: "blur(4px)",
+          }}
+        >
+          <div>{debugInfo.poseStatus}</div>
+          <div>Landmarks: {debugInfo.landmarks}</div>
+          <div>FPS: {debugInfo.fps}</div>
+        </div>
+      )}
+
+      {/* Alignment indicator */}
       {cameraState === "live" && (
         <div
           aria-live="polite"
           style={{
             position: "absolute", bottom: 10, left: "50%",
             transform: "translateX(-50%)",
-            zIndex: 4,
+            zIndex: 5,
             display: "flex", alignItems: "center", gap: 6,
             background: STATUS_BG[alignment.status],
-            border: `1px solid ${STATUS_COLOUR[alignment.status]}`,
+            border: `1px solid ${STATUS_COLOR[alignment.status]}`,
             borderRadius: 999,
             padding: "4px 12px",
             backdropFilter: "blur(6px)",
             whiteSpace: "nowrap",
+            maxWidth: "90%",
           }}
         >
           <span
             style={{
               width: 8, height: 8, borderRadius: "50%",
-              background: STATUS_COLOUR[alignment.status],
+              background: STATUS_COLOR[alignment.status],
               flexShrink: 0,
-              boxShadow: `0 0 6px ${STATUS_COLOUR[alignment.status]}`,
+              boxShadow: `0 0 6px ${STATUS_COLOR[alignment.status]}`,
             }}
           />
-          <span style={{ fontSize: 12, fontWeight: 500, color: STATUS_COLOUR[alignment.status] }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: STATUS_COLOR[alignment.status] }}>
             {alignment.message}
           </span>
         </div>
       )}
 
-      {/* ── Camera switch button ── */}
+      {/* Camera switch button */}
       {cameraState === "live" && (
         <button
           type="button"
           aria-label={`Switch to ${facingMode === "environment" ? "front" : "rear"} camera`}
           onClick={switchCamera}
           style={{
-            position: "absolute", top: 10, right: 10,
-            zIndex: 5,
-            width: 36, height: 36,
-            borderRadius: "50%",
-            border: "1px solid rgba(255,255,255,0.25)",
-            background: "rgba(0,0,0,0.45)",
+            position: "absolute", top: 8, right: 8, zIndex: 6,
+            width: 36, height: 36, borderRadius: "50%",
+            border: "1px solid rgba(255,255,255,0.3)",
+            background: "rgba(0,0,0,0.5)",
             color: "#fff",
             display: "flex", alignItems: "center", justifyContent: "center",
             backdropFilter: "blur(6px)",
             cursor: "pointer",
-            transition: "background 0.15s",
           }}
         >
           <IconFlipCamera />
@@ -431,41 +557,58 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
   );
 }
 
-// ─── Skeleton drawing helper ──────────────────────────────────────────────────
+// ─── Skeleton drawing ─────────────────────────────────────────────────────────
 function drawSkeleton(
   ctx: CanvasRenderingContext2D,
   landmarks: PoseLandmark[],
-  w: number,
-  h: number,
+  lx: (nx: number) => number,
+  ly: (ny: number) => number,
+  canvasW: number,
 ) {
-  const VIS = 0.4;
+  const VIS = 0.35;
+  const lineW = Math.max(2.5, canvasW * 0.007);
+  const dotR  = Math.max(5,   canvasW * 0.014);
 
-  // Draw connections
-  ctx.lineWidth = Math.max(2, w * 0.006);
+  // Draw connections first (under dots)
+  ctx.lineWidth = lineW;
   ctx.lineCap   = "round";
+  ctx.lineJoin  = "round";
 
   for (const [a, b] of CONNECTIONS) {
     const la = landmarks[a];
     const lb = landmarks[b];
     if (!la || !lb) continue;
-    if ((la.visibility ?? 1) < VIS || (lb.visibility ?? 1) < VIS) continue;
+    const visA = la.visibility ?? 1;
+    const visB = lb.visibility ?? 1;
+    if (visA < VIS || visB < VIS) continue;
+
+    const alpha = Math.min(visA, visB);
     ctx.beginPath();
-    ctx.strokeStyle = "rgba(34,197,94,0.85)";
-    ctx.moveTo(la.x * w, la.y * h);
-    ctx.lineTo(lb.x * w, lb.y * h);
+    ctx.strokeStyle = `rgba(34,197,94,${(alpha * 0.9).toFixed(2)})`;
+    ctx.shadowColor  = "rgba(34,197,94,0.6)";
+    ctx.shadowBlur   = 6;
+    ctx.moveTo(lx(la.x), ly(la.y));
+    ctx.lineTo(lx(lb.x), ly(lb.y));
     ctx.stroke();
   }
 
-  // Draw landmark dots
-  const dotR = Math.max(4, w * 0.012);
-  for (const [, idx] of Object.entries(LM)) {
-    const lm = landmarks[idx as number];
-    if (!lm || (lm.visibility ?? 1) < VIS) continue;
+  // Draw landmark dots on top
+  ctx.shadowBlur = 0;
+  for (const idx of DOT_INDICES) {
+    const lm = landmarks[idx];
+    if (!lm) continue;
+    const vis = lm.visibility ?? 1;
+    if (vis < VIS) continue;
+
     ctx.beginPath();
-    ctx.arc(lm.x * w, lm.y * h, dotR, 0, Math.PI * 2);
-    ctx.fillStyle = "#4ade80";
+    ctx.arc(lx(lm.x), ly(lm.y), dotR, 0, Math.PI * 2);
+    ctx.fillStyle   = `rgba(74,222,128,${(vis * 0.95).toFixed(2)})`;
     ctx.fill();
-    ctx.strokeStyle = "rgba(0,0,0,0.6)";
+
+    // Dark outline for contrast
+    ctx.beginPath();
+    ctx.arc(lx(lm.x), ly(lm.y), dotR, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0,10,0,0.55)";
     ctx.lineWidth   = 1.5;
     ctx.stroke();
   }
