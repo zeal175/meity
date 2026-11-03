@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { FrameCorners } from "@/components/Icons";
+import { CameraView } from "@/components/CameraView";
 import { Screen } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
 import {
@@ -347,17 +348,11 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
             {protocol.framing} Official window: {variant.label}. Stop when the attempt ends. A clip under two
             seconds is rejected.
           </p>
-          <div className="frame" style={{ marginTop: 24 }}>
-            <video ref={videoRef} playsInline muted />
-            <FrameCorners />
-            {camera !== "live" ? (
-              <p className="frame-copy">
-                {camera === "blocked"
-                  ? "Camera unavailable. You can still finish the flow. This build does not read the frames."
-                  : "The preview stays on this device. Nothing is uploaded."}
-              </p>
-            ) : null}
-          </div>
+          <CameraView
+            videoRef={videoRef}
+            cameraState={camera}
+            onCameraState={setCamera}
+          />
           <p className="timer">{(elapsed / 1000).toFixed(1)}s</p>
           {analysing ? (
             <ol className="stage-list" aria-live="polite">
