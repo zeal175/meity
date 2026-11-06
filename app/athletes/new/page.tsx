@@ -5,7 +5,14 @@ import { useEffect, useRef, useState } from "react";
 import { Screen } from "@/components/Screen";
 import { createAthlete } from "@/lib/actions";
 import { useStore } from "@/lib/store";
-import type { Sex } from "@/lib/types";
+import type { HeightSource, Sex } from "@/lib/types";
+
+function parseHeight(raw: string): number | null {
+  if (!raw.trim()) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 100 || value > 250) return null;
+  return Math.round(value);
+}
 
 export default function NewAthletePage() {
   const { db, commit } = useStore();
@@ -15,6 +22,10 @@ export default function NewAthletePage() {
   const [sex, setSex] = useState<Sex>("female");
   const [organisation, setOrganisation] = useState("");
   const [guardianName, setGuardianName] = useState("");
+  const [motherHeight, setMotherHeight] = useState("");
+  const [fatherHeight, setFatherHeight] = useState("");
+  const [motherSource, setMotherSource] = useState<HeightSource>("reported");
+  const [fatherSource, setFatherSource] = useState<HeightSource>("reported");
   const [error, setError] = useState("");
   const [createdId, setCreatedId] = useState<string | null>(null);
   const prefilled = useRef(false);
@@ -44,6 +55,16 @@ export default function NewAthletePage() {
       setError("Date of birth cannot be in the future.");
       return;
     }
+    const motherHeightCm = parseHeight(motherHeight);
+    const fatherHeightCm = parseHeight(fatherHeight);
+    if (motherHeight.trim() && motherHeightCm == null) {
+      setError("Mother height must be a centimetre value between 100 and 250.");
+      return;
+    }
+    if (fatherHeight.trim() && fatherHeightCm == null) {
+      setError("Father height must be a centimetre value between 100 and 250.");
+      return;
+    }
     const id = crypto.randomUUID();
     commit((current) =>
       createAthlete(current, {
@@ -53,6 +74,10 @@ export default function NewAthletePage() {
         sex,
         organisation,
         guardianName,
+        motherHeightCm,
+        fatherHeightCm,
+        motherHeightSource: motherHeightCm == null ? null : motherSource,
+        fatherHeightSource: fatherHeightCm == null ? null : fatherSource,
         actor: current.session?.name || "Coach",
       }),
     );
@@ -102,6 +127,52 @@ export default function NewAthletePage() {
           />
           <span className="field-hint">Required before testing if the athlete is under 18.</span>
         </label>
+        <p className="section-label" style={{ marginTop: 24 }}>
+          Parental height
+        </p>
+        <p className="field-hint" style={{ marginBottom: 12 }}>
+          Optional. Used only for estimated adult height. Not a fitness score.
+        </p>
+        <label className="field">
+          <span className="field-label">Mother height (cm)</span>
+          <input
+            className="input"
+            inputMode="numeric"
+            value={motherHeight}
+            onChange={(event) => setMotherHeight(event.target.value)}
+          />
+        </label>
+        <div className="field">
+          <span className="field-label">Mother source</span>
+          <div className="segment" role="group" aria-label="Mother height source">
+            <button type="button" className={motherSource === "measured" ? "is-on" : ""} onClick={() => setMotherSource("measured")}>
+              Measured
+            </button>
+            <button type="button" className={motherSource === "reported" ? "is-on" : ""} onClick={() => setMotherSource("reported")}>
+              Self-reported
+            </button>
+          </div>
+        </div>
+        <label className="field">
+          <span className="field-label">Father height (cm)</span>
+          <input
+            className="input"
+            inputMode="numeric"
+            value={fatherHeight}
+            onChange={(event) => setFatherHeight(event.target.value)}
+          />
+        </label>
+        <div className="field">
+          <span className="field-label">Father source</span>
+          <div className="segment" role="group" aria-label="Father height source">
+            <button type="button" className={fatherSource === "measured" ? "is-on" : ""} onClick={() => setFatherSource("measured")}>
+              Measured
+            </button>
+            <button type="button" className={fatherSource === "reported" ? "is-on" : ""} onClick={() => setFatherSource("reported")}>
+              Self-reported
+            </button>
+          </div>
+        </div>
         {error ? <p className="error">{error}</p> : null}
         <div className="actions" style={{ marginTop: 28 }}>
           <button className="btn btn-primary" type="submit">

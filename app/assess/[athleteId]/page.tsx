@@ -5,8 +5,10 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Screen } from "@/components/Screen";
 import { PROTOCOLS, resolveVariant, scoringLabel } from "@/lib/domain";
+import { recordMode } from "@/lib/measure";
 import { canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
+import type { TestCode } from "@/lib/types";
 
 export default function TestCatalogPage() {
   const params = useParams<{ athleteId: string }>();
@@ -27,23 +29,31 @@ export default function TestCatalogPage() {
           <p className="kicker">{athlete.name}</p>
           <h1>Choose a test</h1>
           <p className="lede">
-            Four tests are measured in the app. The rest are entered by hand, using the same result record.
+            Eight tests open the camera full screen. Sit-ups count a legal return to the mat in 45 seconds. Sit and
+            reach is read from the floor tape. Timed tests use the recording clock to 0.01 s. Jump and throw tests are
+            filmed, then the tape reading is entered. Height and weight stay on the instrument.
           </p>
           <section className="block">
-            <h2>Measured in the app</h2>
-            <Catalog codes={PROTOCOLS.filter((item) => item.capture === "ai").map((item) => item.code)} />
+            <h2>Camera</h2>
+            <Catalog codes={PROTOCOLS.filter((item) => recordMode(item.code) !== "none").map((item) => item.code)} />
           </section>
           <section className="block">
-            <h2>Entered by the assessor</h2>
-            <p className="note" style={{ marginTop: 8 }}>
-              Height and weight come from instruments. The other tests here wait on a later measurement pass.
-            </p>
-            <Catalog codes={PROTOCOLS.filter((item) => item.capture === "manual").map((item) => item.code)} />
+            <h2>Instruments</h2>
+            <Catalog codes={PROTOCOLS.filter((item) => recordMode(item.code) === "none").map((item) => item.code)} />
           </section>
         </>
       ) : null}
     </Screen>
   );
+}
+
+function badge(code: TestCode): string {
+  const mode = recordMode(code);
+  if (mode === "reps") return "Counted live";
+  if (mode === "clock") return "Timed live";
+  if (mode === "reach") return "Tape in frame";
+  if (mode === "tape") return "Film, then tape";
+  return "Instrument";
 }
 
 function Catalog({ codes }: { codes: string[] }) {
@@ -69,8 +79,8 @@ function Catalog({ codes }: { codes: string[] }) {
               </p>
             </div>
             <div className="test-side">
-              <span className={protocol.capture === "ai" ? "pill pill-good" : "pill"}>
-                {protocol.capture === "ai" ? "On device" : protocol.phase === "mvp" ? "Instrument" : "Manual for now"}
+              <span className={recordMode(protocol.code) === "none" ? "pill" : "pill pill-good"}>
+                {badge(protocol.code)}
               </span>
               <span className="meta">{variant.label}</span>
             </div>

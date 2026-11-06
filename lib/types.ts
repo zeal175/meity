@@ -6,6 +6,7 @@ export type Validity = "valid" | "invalid" | "recapture";
 export type Method = "ai" | "manual";
 export type CaptureMode = "ai" | "manual";
 export type Phase = "mvp" | "later";
+export type HeightSource = "measured" | "reported";
 
 export type TestCode =
   | "height"
@@ -34,6 +35,10 @@ export interface Athlete {
   sex: Sex;
   organisation: string;
   guardianName: string;
+  motherHeightCm: number | null;
+  fatherHeightCm: number | null;
+  motherHeightSource: HeightSource | null;
+  fatherHeightSource: HeightSource | null;
   createdAt: string;
   updatedAt: string;
 }

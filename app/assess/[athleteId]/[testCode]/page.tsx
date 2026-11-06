@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { FrameCorners } from "@/components/Icons";
+import { Recorder } from "@/components/Recorder";
 import { Screen } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
 import {
+  allowsManualEntry,
   CONFIDENCE_THRESHOLD,
   deviceLabel,
   formatMeasurement,
@@ -17,8 +18,8 @@ import {
   scoringLabel,
   statusLabel,
 } from "@/lib/domain";
+import { draftFromLive, recordMode, recordWindowMs } from "@/lib/measure";
 import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/select";
-import { simulateAttempt } from "@/lib/simulate";
 import { useStore } from "@/lib/store";
 import type { Draft, Protocol } from "@/lib/types";
 
@@ -32,15 +33,6 @@ const CHECKS = [
 
 type CheckId = (typeof CHECKS)[number][0];
 type Step = "brief" | "checks" | "capture" | "review";
-
-const STAGES = [
-  "Frame check",
-  "Athlete detection",
-  "Pose landmarks",
-  "Movement analysis",
-  "Measurement",
-  "Protocol validation",
-];
 
 export default function AssessmentPage() {
   const params = useParams<{ athleteId: string; testCode: string }>();
@@ -75,28 +67,12 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     light: false,
     marks: false,
   });
-  const [camera, setCamera] = useState<"off" | "live" | "blocked">("off");
-  const [recording, setRecording] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const [analysing, setAnalysing] = useState(false);
-  const [stage, setStage] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [manualValue, setManualValue] = useState("");
   const [assessmentId, setAssessmentId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const elapsedRef = useRef(0);
   const booted = useRef(false);
-  const alive = useRef(true);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      stopStream(videoRef.current);
-    };
-  }, []);
 
   useEffect(() => {
     if (!db || booted.current || !athlete) return;
@@ -114,17 +90,6 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     }
   }, [db, athlete, router]);
 
-  useEffect(() => {
-    if (!recording) return;
-    const started = Date.now();
-    const id = window.setInterval(() => {
-      const ms = Date.now() - started;
-      elapsedRef.current = ms;
-      setElapsed(ms);
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [recording]);
-
   if (!db || !athlete || !db.session) return null;
   if (!canCapture(consentFor(db, athlete.id))) return null;
 
@@ -133,48 +98,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const best = pickBest(attempts, protocol.higherIsBetter);
   const full = attempts.length >= protocol.attempts;
   const frameReady = CHECKS.every(([id]) => checks[id]);
-  const stepNames = protocol.capture === "ai" ? ["Protocol", "Frame", "Record", "Result"] : ["Protocol", "Result"];
-  const stepIndex = step === "brief" ? 0 : step === "checks" ? 1 : step === "capture" ? 2 : protocol.capture === "ai" ? 3 : 1;
-
-  async function enableCamera() {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-        audio: false,
-      });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      if (alive.current) setCamera("live");
-    } catch {
-      if (alive.current) setCamera("blocked");
-    }
-  }
-
-  async function finishRecording() {
-    const ms = elapsedRef.current;
-    setRecording(false);
-    stopStream(videoRef.current);
-    setCamera("off");
-    setAnalysing(true);
-    for (let index = 0; index < STAGES.length; index += 1) {
-      if (!alive.current) return;
-      setStage(index);
-      await new Promise((resolve) => window.setTimeout(resolve, 280));
-    }
-    if (!alive.current) return;
-    setDraft(
-      simulateAttempt({
-        protocol,
-        seed: `${athlete!.id}:${protocol.code}:${attempts.length}:${ms}`,
-        elapsedMs: ms,
-        variantLabel: variant.label,
-      }),
-    );
-    setAnalysing(false);
-    setStep("review");
-  }
+  const mode = recordMode(protocol.code);
+  const filmed = mode !== "none";
+  const stepNames = filmed ? ["Protocol", "Frame", "Record", "Result"] : ["Protocol", "Result"];
+  const stepIndex = step === "brief" ? 0 : step === "checks" ? 1 : step === "capture" ? 2 : filmed ? 3 : 1;
 
   function beginManual() {
     setDraft({
@@ -284,9 +211,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         <Brief
           protocol={protocol}
           full={full}
+          filmed={filmed}
           onNext={() => {
             setError("");
-            if (protocol.capture === "ai") setStep("checks");
+            if (filmed) setStep("checks");
             else beginManual();
           }}
           onSeparate={
@@ -305,8 +233,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         <section>
           <h2>Frame</h2>
           <p className="note" style={{ marginTop: 12 }}>
-            Confirm the setup before recording. {protocol.framing} Automatic frame detection comes in the next
-            build.
+            Confirm the setup, then the camera opens full screen. {protocol.framing}
           </p>
           <div style={{ marginTop: 12 }}>
             {CHECKS.map(([id, label]) => (
@@ -340,76 +267,36 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         </section>
       ) : null}
 
-      {step === "capture" ? (
-        <section>
-          <h2>Record</h2>
-          <p className="note" style={{ marginTop: 12 }}>
-            {protocol.framing} Official window: {variant.label}. Stop when the attempt ends. A clip under two
-            seconds is rejected.
-          </p>
-          <div className="frame" style={{ marginTop: 24 }}>
-            <video ref={videoRef} playsInline muted />
-            <FrameCorners />
-            {camera !== "live" ? (
-              <p className="frame-copy">
-                {camera === "blocked"
-                  ? "Camera unavailable. You can still finish the flow. This build does not read the frames."
-                  : "The preview stays on this device. Nothing is uploaded."}
-              </p>
-            ) : null}
-          </div>
-          <p className="timer">{(elapsed / 1000).toFixed(1)}s</p>
-          {analysing ? (
-            <ol className="stage-list" aria-live="polite">
-              {STAGES.map((item, index) => (
-                <li key={item} className={index < stage ? "is-done" : index === stage ? "is-on" : undefined}>
-                  {item}
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          <div className="actions" style={{ marginTop: 20 }}>
-            {camera !== "live" ? (
-              <button className="btn btn-ghost" type="button" onClick={enableCamera} disabled={analysing}>
-                Enable camera
-              </button>
-            ) : null}
-            {!recording ? (
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={analysing}
-                onClick={() => {
-                  elapsedRef.current = 0;
-                  setElapsed(0);
-                  setRecording(true);
-                }}
-              >
-                Start attempt
-              </button>
-            ) : (
-              <button className="btn btn-primary" type="button" onClick={finishRecording}>
-                Stop and measure
-              </button>
-            )}
-            <button
-              className="btn btn-ghost"
-              type="button"
-              disabled={recording || analysing}
-              onClick={() => {
-                stopStream(videoRef.current);
-                setCamera("off");
-                setStep("checks");
-              }}
-            >
-              Back
-            </button>
-          </div>
-          <p className="note" style={{ marginTop: 18 }}>
-            Measurement in this build uses the rules engine ({protocol.capture === "ai" ? "prototype-rules-0" : "manual"}
-            ), not pose estimation. The result screen is the same one the real engine will fill.
-          </p>
-        </section>
+      {step === "capture" && mode !== "none" ? (
+        <Recorder
+          mode={mode}
+          title={protocol.name}
+          hint={protocol.framing}
+          limitMs={recordWindowMs(protocol.code, variant.group)}
+          allowManual={allowsManualEntry(protocol.code)}
+          onClose={() => setStep("checks")}
+          onManual={() => {
+            setDraft({
+              value: null,
+              confidence: null,
+              validity: "valid",
+              method: "manual",
+              invalidReason: null,
+              feedback: "Entered by the assessor. The camera was not used.",
+              modelVersion: null,
+              durationMs: null,
+            });
+            setManualValue("");
+            setError("");
+            setStep("review");
+          }}
+          onDone={(live) => {
+            setDraft(draftFromLive(live));
+            setManualValue("");
+            setError("");
+            setStep("review");
+          }}
+        />
       ) : null}
 
       {step === "review" && draft ? (
@@ -421,22 +308,26 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           onRetake={() => {
             setDraft(null);
             setError("");
-            setStep(protocol.capture === "ai" && draft.method === "ai" ? "capture" : "brief");
+            setStep(filmed ? "capture" : "brief");
           }}
-          onManualInstead={() => {
-            setDraft({
-              value: null,
-              confidence: null,
-              validity: "valid",
-              method: "manual",
-              invalidReason: null,
-              feedback: "Entered by the assessor after the measured attempt was set aside.",
-              modelVersion: null,
-              durationMs: draft.durationMs,
-            });
-            setManualValue("");
-            setError("");
-          }}
+          onManualInstead={
+            allowsManualEntry(protocol.code)
+              ? () => {
+                  setDraft({
+                    value: null,
+                    confidence: null,
+                    validity: "valid",
+                    method: "manual",
+                    invalidReason: null,
+                    feedback: "Entered by the assessor after the measured attempt was set aside.",
+                    modelVersion: null,
+                    durationMs: draft.durationMs,
+                  });
+                  setManualValue("");
+                  setError("");
+                }
+              : undefined
+          }
           onSave={save}
           error={error}
         />
@@ -463,11 +354,13 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
 function Brief({
   protocol,
   full,
+  filmed,
   onNext,
   onSeparate,
 }: {
   protocol: Protocol;
   full: boolean;
+  filmed: boolean;
   onNext: () => void;
   onSeparate?: () => void;
 }) {
@@ -486,7 +379,7 @@ function Brief({
         </div>
         <div className="actions" style={{ marginTop: 28 }}>
           <button className="btn btn-primary" type="button" disabled={full} onClick={onNext}>
-            {full ? "Session complete" : protocol.capture === "ai" ? "Check the frame" : "Enter result"}
+            {full ? "Session complete" : filmed ? "Check the frame" : "Enter result"}
           </button>
           {onSeparate ? (
             <button className="btn btn-ghost" type="button" onClick={onSeparate}>
@@ -540,7 +433,7 @@ function Review({
   manualValue: string;
   onManual: (value: string) => void;
   onRetake: () => void;
-  onManualInstead: () => void;
+  onManualInstead?: () => void;
   onSave: (draft: Draft) => void;
   error: string;
 }) {
@@ -625,7 +518,13 @@ function Review({
       <p className="field-hint" style={{ marginTop: 16 }}>
         {manual
           ? "Manual results are labelled Manual and carry no confidence score."
-          : `Model ${draft.modelVersion}. Numbers follow the scoring rules. They are not pose measurements yet.`}
+          : draft.modelVersion === "pose-situp-1"
+            ? "Model pose-situp-1. A repetition counts only with clasped hands, elbows to the knees, and a return to the mat."
+            : draft.modelVersion === "pose-reach-1"
+              ? "Model pose-reach-1. The score is the furthest held reading on the floor tape."
+              : draft.modelVersion === "clock-1"
+                ? "Model clock-1. Times are stored to 0.01 s."
+                : `Model ${draft.modelVersion ?? "manual"}.`}
       </p>
       {error ? <p className="error">{error}</p> : null}
       <div className="actions" style={{ marginTop: 22 }}>
@@ -637,7 +536,7 @@ function Review({
         <button className="btn btn-ghost" type="button" onClick={onRetake}>
           Retake
         </button>
-        {!manual ? (
+        {!manual && onManualInstead ? (
           <button className="btn btn-ghost" type="button" onClick={onManualInstead}>
             Enter manually
           </button>
@@ -681,10 +580,4 @@ function AttemptTable({
       ))}
     </div>
   );
-}
-
-function stopStream(video: HTMLVideoElement | null) {
-  const stream = video?.srcObject;
-  if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
-  if (video) video.srcObject = null;
 }

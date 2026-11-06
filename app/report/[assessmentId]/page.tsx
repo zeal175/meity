@@ -8,6 +8,7 @@ import { Screen } from "@/components/Screen";
 import {
   ageGroupLabel,
   ageYears,
+  bodyMassIndex,
   formatDob,
   formatMeasurement,
   formatWhen,
@@ -55,6 +56,22 @@ function Report() {
   const history = db.assessments
     .filter((item) => item.athleteId === athlete.id && item.id !== assessment.id)
     .sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  const heightBest = pickBest(
+    db.assessments
+      .filter((item) => item.athleteId === athlete.id && item.testCode === "height")
+      .flatMap((item) => attemptsFor(db, item.id)),
+    true,
+  );
+  const weightBest = pickBest(
+    db.assessments
+      .filter((item) => item.athleteId === athlete.id && item.testCode === "weight")
+      .flatMap((item) => attemptsFor(db, item.id)),
+    true,
+  );
+  const bmi =
+    heightBest?.value != null && weightBest?.value != null
+      ? bodyMassIndex(heightBest.value, weightBest.value)
+      : null;
 
   return (
     <article className="report">
@@ -91,6 +108,10 @@ function Report() {
         <p>
           <span>Organisation</span>
           {athlete.organisation}
+        </p>
+        <p>
+          <span>BMI</span>
+          {bmi == null ? "Needs height and weight" : bmi.toFixed(1)}
         </p>
         <p>
           <span>Assessor</span>

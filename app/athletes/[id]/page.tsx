@@ -90,6 +90,10 @@ function Detail() {
                 sex: athlete.sex,
                 organisation: athlete.organisation,
                 guardianName: athlete.guardianName,
+                motherHeightCm: athlete.motherHeightCm,
+                fatherHeightCm: athlete.fatherHeightCm,
+                motherHeightSource: athlete.motherHeightSource,
+                fatherHeightSource: athlete.fatherHeightSource,
               }}
               onSave={(fields) => {
                 if (!fields.name.trim() || !fields.dob || !fields.organisation.trim()) {
@@ -120,6 +124,18 @@ function Detail() {
               <p>
                 <span>Age status</span>
                 {minor ? "Under 18, guardian consent required" : "18 or over"}
+              </p>
+              <p>
+                <span>Mother height</span>
+                {athlete.motherHeightCm == null
+                  ? "Not recorded"
+                  : `${athlete.motherHeightCm} cm · ${athlete.motherHeightSource === "measured" ? "Measured" : "Self-reported"}`}
+              </p>
+              <p>
+                <span>Father height</span>
+                {athlete.fatherHeightCm == null
+                  ? "Not recorded"
+                  : `${athlete.fatherHeightCm} cm · ${athlete.fatherHeightSource === "measured" ? "Measured" : "Self-reported"}`}
               </p>
             </div>
           )}
@@ -199,20 +215,60 @@ function ProfileForm({
   initial,
   onSave,
 }: {
-  initial: { name: string; dob: string; sex: Sex; organisation: string; guardianName: string };
-  onSave: (fields: { name: string; dob: string; sex: Sex; organisation: string; guardianName: string }) => void;
+  initial: {
+    name: string;
+    dob: string;
+    sex: Sex;
+    organisation: string;
+    guardianName: string;
+    motherHeightCm: number | null;
+    fatherHeightCm: number | null;
+    motherHeightSource: import("@/lib/types").HeightSource | null;
+    fatherHeightSource: import("@/lib/types").HeightSource | null;
+  };
+  onSave: (fields: {
+    name: string;
+    dob: string;
+    sex: Sex;
+    organisation: string;
+    guardianName: string;
+    motherHeightCm: number | null;
+    fatherHeightCm: number | null;
+    motherHeightSource: import("@/lib/types").HeightSource | null;
+    fatherHeightSource: import("@/lib/types").HeightSource | null;
+  }) => void;
 }) {
   const [name, setName] = useState(initial.name);
   const [dob, setDob] = useState(initial.dob);
   const [sex, setSex] = useState<Sex>(initial.sex);
   const [organisation, setOrganisation] = useState(initial.organisation);
   const [guardianName, setGuardianName] = useState(initial.guardianName);
+  const [motherHeight, setMotherHeight] = useState(initial.motherHeightCm?.toString() ?? "");
+  const [fatherHeight, setFatherHeight] = useState(initial.fatherHeightCm?.toString() ?? "");
+  const [motherSource, setMotherSource] = useState<"measured" | "reported">(
+    initial.motherHeightSource ?? "reported",
+  );
+  const [fatherSource, setFatherSource] = useState<"measured" | "reported">(
+    initial.fatherHeightSource ?? "reported",
+  );
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        onSave({ name, dob, sex, organisation, guardianName });
+        const motherHeightCm = motherHeight.trim() ? Math.round(Number(motherHeight)) : null;
+        const fatherHeightCm = fatherHeight.trim() ? Math.round(Number(fatherHeight)) : null;
+        onSave({
+          name,
+          dob,
+          sex,
+          organisation,
+          guardianName,
+          motherHeightCm: Number.isFinite(motherHeightCm) ? motherHeightCm : null,
+          fatherHeightCm: Number.isFinite(fatherHeightCm) ? fatherHeightCm : null,
+          motherHeightSource: motherHeightCm == null ? null : motherSource,
+          fatherHeightSource: fatherHeightCm == null ? null : fatherSource,
+        });
       }}
     >
       <label className="field">
@@ -242,6 +298,36 @@ function ProfileForm({
         <span className="field-label">Guardian name</span>
         <input className="input" value={guardianName} onChange={(event) => setGuardianName(event.target.value)} />
       </label>
+      <label className="field">
+        <span className="field-label">Mother height (cm)</span>
+        <input className="input" inputMode="numeric" value={motherHeight} onChange={(event) => setMotherHeight(event.target.value)} />
+      </label>
+      <div className="field">
+        <span className="field-label">Mother source</span>
+        <div className="segment">
+          <button type="button" className={motherSource === "measured" ? "is-on" : ""} onClick={() => setMotherSource("measured")}>
+            Measured
+          </button>
+          <button type="button" className={motherSource === "reported" ? "is-on" : ""} onClick={() => setMotherSource("reported")}>
+            Self-reported
+          </button>
+        </div>
+      </div>
+      <label className="field">
+        <span className="field-label">Father height (cm)</span>
+        <input className="input" inputMode="numeric" value={fatherHeight} onChange={(event) => setFatherHeight(event.target.value)} />
+      </label>
+      <div className="field">
+        <span className="field-label">Father source</span>
+        <div className="segment">
+          <button type="button" className={fatherSource === "measured" ? "is-on" : ""} onClick={() => setFatherSource("measured")}>
+            Measured
+          </button>
+          <button type="button" className={fatherSource === "reported" ? "is-on" : ""} onClick={() => setFatherSource("reported")}>
+            Self-reported
+          </button>
+        </div>
+      </div>
       <div className="actions" style={{ marginTop: 20 }}>
         <button className="btn btn-primary" type="submit">
           Save profile

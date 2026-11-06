@@ -1,9 +1,27 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { emptyDb, type DB } from "./types";
+import { emptyDb, type Athlete, type DB } from "./types";
 
 const KEY = "athletevision.v1";
+
+function normalizeAthlete(raw: Partial<Athlete>): Athlete {
+  return {
+    id: raw.id ?? "",
+    externalId: raw.externalId ?? "",
+    name: raw.name ?? "",
+    dob: raw.dob ?? "",
+    sex: raw.sex === "male" ? "male" : "female",
+    organisation: raw.organisation ?? "",
+    guardianName: raw.guardianName ?? "",
+    motherHeightCm: raw.motherHeightCm ?? null,
+    fatherHeightCm: raw.fatherHeightCm ?? null,
+    motherHeightSource: raw.motherHeightSource ?? null,
+    fatherHeightSource: raw.fatherHeightSource ?? null,
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? new Date().toISOString(),
+  };
+}
 
 function normalize(raw: unknown): DB {
   const base = emptyDb();
@@ -14,7 +32,7 @@ function normalize(raw: unknown): DB {
     ...base,
     ...parsed,
     session: parsed.session ?? null,
-    athletes: parsed.athletes ?? [],
+    athletes: (parsed.athletes ?? []).map((athlete) => normalizeAthlete(athlete)),
     consents: parsed.consents ?? [],
     assessments: parsed.assessments ?? [],
     attempts: parsed.attempts ?? [],

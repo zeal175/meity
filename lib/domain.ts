@@ -30,7 +30,7 @@ export const PROTOCOLS: Protocol[] = [
     name: "Weight",
     measures: "Body mass",
     unit: "kg",
-    precision: 1,
+    precision: 0,
     min: 0,
     attempts: 1,
     higherIsBetter: true,
@@ -40,7 +40,7 @@ export const PROTOCOLS: Protocol[] = [
     equipment: ["Scale"],
     procedure: [
       "Athlete stands barefoot in light clothing.",
-      "Enter the mass to the nearest 0.1 kg.",
+      "Enter the mass to the nearest kilogram.",
     ],
     valid: ["Single reading from the scale."],
     invalid: [],
@@ -52,26 +52,27 @@ export const PROTOCOLS: Protocol[] = [
     measures: "Hip and trunk flexibility",
     unit: "cm",
     precision: 0,
-    min: -20,
+    min: 0,
     attempts: 3,
     higherIsBetter: true,
     phase: "mvp",
     capture: "ai",
-    objective: "Measure the furthest steady reach with the knees locked.",
-    equipment: ["Sit-and-reach box", "Shoes removed"],
+    objective: "Measure the furthest steady reach on the floor tape with the knees locked.",
+    equipment: ["Measuring tape 0 to 53 cm", "Adhesive tape or floor-safe marks", "Shoes removed"],
     procedure: [
-      "Athlete sits with legs straight and feet against the box.",
-      "Palms down, hands together, reach forward and hold for 1 to 2 seconds.",
-      "Three trials. The best valid reach counts.",
+      "Place the tape between the legs. The 23 cm mark sits on the heel line. Zero is 23 cm behind the heels.",
+      "Athlete sits in a V with heels about 30 cm apart, knees flat, toes up.",
+      "Hands together, palms down, reach forward and hold the furthest point for 2 seconds.",
+      "Three trials without leaving the start. The highest reading is the score. Do not subtract 23.",
     ],
     valid: [
       "Shoes off",
       "Knees locked flat",
-      "Palms down and hands together",
-      "Hold of 1 to 2 seconds at the furthest reach",
+      "Palms down and fingertips aligned",
+      "Hold of 2 seconds at the furthest reach",
     ],
     invalid: ["Knees bent", "Jerky or bouncing reach", "No hold at the furthest reach"],
-    framing: "Side view. Box scale, knees, and hands all in frame.",
+    framing: "Top or side view. Heel line, tape marks, knees, and fingertips stay in frame.",
   },
   {
     code: "vertical-jump",
@@ -93,7 +94,7 @@ export const PROTOCOLS: Protocol[] = [
     ],
     valid: ["Two-foot take-off", "Difference of the two reaches"],
     invalid: ["One-foot take-off"],
-    framing: "Wall scale in frame. Automatic jump measurement comes later.",
+    framing: "Side view of the wall scale. After recording, enter the jump height from the scale.",
   },
   {
     code: "broad-jump",
@@ -124,27 +125,27 @@ export const PROTOCOLS: Protocol[] = [
     unit: "m",
     precision: 2,
     min: 0,
-    attempts: 2,
+    attempts: 3,
     higherIsBetter: true,
     phase: "later",
     capture: "manual",
     objective: "Record the throw distance from release to first ground contact.",
-    equipment: ["Medicine ball, 1 kg or 2 kg by age and sex", "Marked ground"],
+    equipment: ["Medicine ball, 1 kg or 2 kg by sex", "Marked ground"],
     procedure: [
       "Athlete throws the ball backward overhead.",
       "Measure to the first point the ball touches the ground.",
-      "Two attempts. A fault may allow one extra trial in the full protocol.",
+      "Three attempts. A fault may allow one extra trial.",
     ],
     valid: ["Clean release and a visible first landing"],
     invalid: ["Fault or interrupted throw"],
-    framing: "Landing often falls outside one frame. Enter the tape distance for now.",
+    framing: "Film the throw. After recording, enter the tape distance to the first landing.",
   },
   {
     code: "sprint-30",
     name: "30 m standing start",
     measures: "First movement to the torso crossing the finish",
     unit: "s",
-    precision: 1,
+    precision: 2,
     min: 0,
     attempts: 2,
     higherIsBetter: false,
@@ -154,34 +155,34 @@ export const PROTOCOLS: Protocol[] = [
     equipment: ["Start line", "Finish line 30 m away"],
     procedure: [
       "One runner, standing start behind the line.",
-      "Time starts at the first movement and stops when the torso crosses the finish.",
-      "Two trials. The faster valid time counts.",
+      "Time starts at the first movement and stops when the torso reaches the finish line.",
+      "Two trials. The faster valid time counts, to 0.01 s.",
     ],
     valid: ["One runner", "Standing start behind the line", "Full 30 m in view"],
     invalid: ["Moved before the start", "Runner left the frame", "A second runner in the lane"],
-    framing: "The full 30 m, from start line to finish, stays in view.",
+    framing: "The full 30 m, from start line to finish, stays in view. Mark the finish line in the frame when you can.",
   },
   {
     code: "shuttle",
     name: "4 × 10 m shuttle run",
     measures: "Agility over four 10 m legs",
     unit: "s",
-    precision: 1,
+    precision: 2,
     min: 0,
-    attempts: 2,
+    attempts: 1,
     higherIsBetter: false,
     phase: "later",
-    capture: "manual",
+    capture: "ai",
     objective: "Time four 10 m legs with a hand touch on each line.",
     equipment: ["Two lines, 10 m apart"],
     procedure: [
-      "Two athletes may run together in the full protocol.",
-      "Each line is touched by the hand.",
-      "Two trials. The faster valid time counts.",
+      "Two athletes may run together.",
+      "Each line is touched by the hand across four 10 m legs.",
+      "One trial. Time is recorded to 0.01 s.",
     ],
     valid: ["Hand touch on each line", "Four complete legs"],
     invalid: ["Missed line touch", "Wrong athlete timed"],
-    framing: "Two-athlete tracking comes later. Enter each time by hand for now.",
+    framing: "Keep both lines in view when you can. The clock is the score. Typed entry is not allowed.",
   },
   {
     code: "sit-ups",
@@ -199,12 +200,12 @@ export const PROTOCOLS: Protocol[] = [
     procedure: [
       "Knees under 90 degrees, heels within 12 inches of the buttocks.",
       "Fingers clasped behind the neck. Elbows touch the knees, then return to the floor.",
-      "One trial. The window is 30 seconds under 12, and 45 seconds at 12 and over.",
+      "One trial of 45 seconds. A foul nullifies that sit-up only.",
     ],
     valid: [
       "Knees under 90 degrees",
       "Fingers clasped behind the neck",
-      "Elbows touch the knees",
+      "Elbows touch the knees without pushing off the floor",
       "Elbows return to the floor each rep",
     ],
     invalid: ["Hands unclasped", "Pushing off with the elbows", "Rep did not return to the floor"],
@@ -221,16 +222,16 @@ export const PROTOCOLS: Protocol[] = [
     higherIsBetter: false,
     phase: "later",
     capture: "manual",
-    objective: "Record the finish time. One phone cannot see the whole course.",
-    equipment: ["Marked 800 m or 1.6 km course"],
+    objective: "Record the finish time for 800 m. No device is worn by the athlete.",
+    equipment: ["Marked 800 m course or 200/400 m track"],
     procedure: [
-      "Under 12 runs 800 m. Athletes 12 and over run 1.6 km.",
+      "Every athlete runs 800 m.",
       "One attempt.",
-      "Enter the finish time. An in-app lap timer comes later.",
+      "Start recording at the start and stop when the athlete finishes.",
     ],
     valid: ["Completed distance"],
     invalid: ["Did not finish"],
-    framing: "No single camera view. Enter the finish time.",
+    framing: "The course does not fit in one frame. The clock is the finish time.",
   },
 ];
 
@@ -269,30 +270,25 @@ export function resolveVariant(code: TestCode, dob: string, sex: Sex, today = ne
   const group = ageGroup(dob, today);
   const groupName = ageGroupLabel(group);
   if (code === "sit-ups") {
-    const seconds = group === "U-12" ? 30 : 45;
     return {
       group,
-      label: `${seconds} second window`,
-      detail: `${groupName}: one trial of ${seconds} seconds. A rep that breaks form is not counted.`,
+      label: "45 second window",
+      detail: `${groupName}: one trial of 45 seconds. A foul drops that repetition only.`,
     };
   }
   if (code === "endurance") {
-    const distance = group === "U-12" ? "800 m" : "1.6 km";
     return {
       group,
-      label: distance,
-      detail: `${groupName}: one attempt over ${distance}.`,
+      label: "800 m",
+      detail: `${groupName}: one attempt over 800 m.`,
     };
   }
   if (code === "medicine-ball") {
-    const kg = sex === "male" && group === "12+" ? 2 : 1;
+    const kg = sex === "male" ? 2 : 1;
     return {
       group,
       label: `${kg} kg ball`,
-      detail:
-        kg === 2
-          ? "Boys 12 and over throw the 2 kg ball."
-          : "Girls, and boys under 12, throw the 1 kg ball.",
+      detail: kg === 2 ? "Male athletes throw the 2 kg ball." : "Female athletes throw the 1 kg ball.",
     };
   }
   return {
@@ -300,6 +296,17 @@ export function resolveVariant(code: TestCode, dob: string, sex: Sex, today = ne
     label: groupName,
     detail: "This test uses the same procedure for every age group.",
   };
+}
+
+/** BMI from height in centimetres and weight in kilograms. */
+export function bodyMassIndex(heightCm: number, weightKg: number): number | null {
+  if (heightCm <= 0 || weightKg <= 0) return null;
+  const metres = heightCm / 100;
+  return Math.round((weightKg / (metres * metres)) * 10) / 10;
+}
+
+export function allowsManualEntry(code: TestCode): boolean {
+  return code !== "sit-reach" && code !== "shuttle";
 }
 
 export function scoringLabel(protocol: Protocol): string {

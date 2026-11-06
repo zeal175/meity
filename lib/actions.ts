@@ -4,6 +4,7 @@ import type {
   Athlete,
   ConsentScopes,
   DB,
+  HeightSource,
   Method,
   Session,
   Sex,
@@ -65,6 +66,10 @@ export function createAthlete(
     sex: Sex;
     organisation: string;
     guardianName: string;
+    motherHeightCm?: number | null;
+    fatherHeightCm?: number | null;
+    motherHeightSource?: HeightSource | null;
+    fatherHeightSource?: HeightSource | null;
     actor: string;
   },
 ): DB {
@@ -77,6 +82,10 @@ export function createAthlete(
     sex: input.sex,
     organisation: input.organisation.trim(),
     guardianName: input.guardianName.trim(),
+    motherHeightCm: input.motherHeightCm ?? null,
+    fatherHeightCm: input.fatherHeightCm ?? null,
+    motherHeightSource: input.motherHeightSource ?? null,
+    fatherHeightSource: input.fatherHeightSource ?? null,
     createdAt: stamp,
     updatedAt: stamp,
   };
@@ -96,6 +105,10 @@ export function updateAthlete(
     sex: Sex;
     organisation: string;
     guardianName: string;
+    motherHeightCm?: number | null;
+    fatherHeightCm?: number | null;
+    motherHeightSource?: HeightSource | null;
+    fatherHeightSource?: HeightSource | null;
     actor: string;
   },
 ): DB {
@@ -108,6 +121,12 @@ export function updateAthlete(
     sex: input.sex,
     organisation: input.organisation.trim(),
     guardianName: input.guardianName.trim(),
+    motherHeightCm: input.motherHeightCm === undefined ? current.motherHeightCm : input.motherHeightCm,
+    fatherHeightCm: input.fatherHeightCm === undefined ? current.fatherHeightCm : input.fatherHeightCm,
+    motherHeightSource:
+      input.motherHeightSource === undefined ? current.motherHeightSource : input.motherHeightSource,
+    fatherHeightSource:
+      input.fatherHeightSource === undefined ? current.fatherHeightSource : input.fatherHeightSource,
     updatedAt: now(),
   };
   return {

@@ -485,10 +485,184 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   font-variant-numeric: tabular-nums;
 }
 
+.recorder {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #000;
+  color: #f7f4ee;
+}
+.recorder video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+.recorder-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: calc(12px + env(safe-area-inset-top)) 16px 56px;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0));
+}
+.recorder-title { font-size: 17px; font-weight: 500; }
+.recorder-hint { margin-top: 4px; font-size: 13px; line-height: 1.4; color: rgba(247, 244, 238, 0.84); }
+.cam-close, .cam-shutter, .cam-text {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.cam-close {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #f7f4ee;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.recorder-readout {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 22%;
+  z-index: 1;
+  text-align: center;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+.recorder-readout b {
+  display: block;
+  font-size: 96px;
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+.recorder-readout b.is-tick { transform: scale(1.06); }
+.recorder-readout span {
+  display: block;
+  margin-top: 8px;
+  font-size: 15px;
+}
+.recorder-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 48px 16px calc(28px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0));
+}
+.cam-shutter {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 4px solid #f7f4ee;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cam-shutter span {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: #e23b32;
+  display: block;
+}
+.cam-shutter.is-on span {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.cam-shutter:disabled { opacity: 0.4; }
+.cam-text {
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(247, 244, 238, 0.45);
+  background: transparent;
+  color: #f7f4ee;
+}
+.cam-close:active, .cam-close.is-pressed,
+.cam-shutter:active:not(:disabled), .cam-shutter.is-pressed:not(:disabled) { transform: scale(0.94); }
+.recorder-bottom p { font-size: 13px; }
+.recorder-mark {
+  position: absolute;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border-radius: 999px;
+  background: rgba(27, 67, 50, 0.92);
+  color: #f7f4ee;
+  font-size: 11px;
+  font-weight: 500;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.recorder-finish {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(247, 244, 238, 0.85);
+  pointer-events: none;
+}
+.recorder-meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: rgba(247, 244, 238, 0.72);
+}
+.recorder-alert {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 42%;
+  z-index: 2;
+  padding: 18px 16px;
+  border-radius: 16px;
+  background: rgba(20, 18, 16, 0.92);
+  color: #f7f4ee;
+  text-align: center;
+}
+.recorder-alert p {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.recorder-alert-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .btn:active, .btn.is-pressed, .role-card:active, .role-card.is-pressed,
   .segment button:active, .segment button.is-pressed, .tab:active, .tab.is-pressed,
-  .icon-btn:active, .icon-btn.is-pressed {
+  .icon-btn:active, .icon-btn.is-pressed,
+  .cam-close:active, .cam-close.is-pressed,
+  .cam-shutter:active, .cam-shutter.is-pressed,
+  .recorder-readout b.is-tick {
     transform: none;
   }
 }
@@ -496,7 +670,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 @media print {
   body { height: auto; overflow: visible; background: white; }
   .stage, .device { height: auto; display: block; }
-  .appbar, .tabbar, .dock, .no-print { display: none !important; }
+  .appbar, .tabbar, .dock, .no-print, .recorder { display: none !important; }
   .screen { overflow: visible; height: auto; padding: 0; }
   a { text-decoration: none; }
 }
