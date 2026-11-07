@@ -1,20 +1,27 @@
 :root {
-  color-scheme: light;
-  --paper: #f4f1eb;
-  --surface: #fbf9f5;
-  --ink: #1c1a17;
-  --muted: #6e695f;
-  --faint: #a39e94;
-  --line: #e6e1d6;
-  --accent: #1b4332;
-  --accent-ink: #f7f4ee;
-  --accent-hover: #16382a;
-  --good-soft: #e5efe9;
-  --warn: #8a5a12;
-  --warn-soft: #f8f0de;
-  --bad: #8e3b32;
-  --bad-soft: #f8e9e6;
-  --frame: #221f1b;
+  color-scheme: dark;
+  /* === Black + Gradient Green sports theme === */
+  --paper: #080d08;
+  --surface: #0e160e;
+  --ink: #e6f4e6;
+  --muted: #6baa6b;
+  --faint: #365836;
+  --line: #1a321a;
+  --accent: #22c55e;
+  --accent-ink: #010d01;
+  --accent-hover: #16a34a;
+  --good-soft: #041a08;
+  --warn: #f59e0b;
+  --warn-soft: #1c1202;
+  --bad: #f87171;
+  --bad-soft: #1c0404;
+  --frame: #000800;
+  --gradient-hero: linear-gradient(160deg, #000000 0%, #011a09 45%, #052e16 100%);
+  --gradient-card: linear-gradient(145deg, #0e160e 0%, #163a16 100%);
+  --gradient-btn: linear-gradient(90deg, #16a34a 0%, #22c55e 60%, #4ade80 100%);
+  --gradient-accent-text: linear-gradient(90deg, #22c55e, #4ade80);
+  --glow: 0 0 28px rgba(34,197,94,0.20);
+  --glow-strong: 0 0 48px rgba(34,197,94,0.38);
 }
 
 * { box-sizing: border-box; }
@@ -692,4 +699,227 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   .appbar, .tabbar, .dock, .no-print, .recorder { display: none !important; }
   .screen { overflow: visible; height: auto; padding: 0; }
   a { text-decoration: none; }
+}
+
+
+/* ============================================================
+   BLACK + GRADIENT GREEN SPORTS THEME ADDITIONS
+   ============================================================ */
+
+/* Gradient primary button */
+.btn-primary {
+  background: var(--gradient-btn) !important;
+  color: #000 !important;
+  font-weight: 600;
+  box-shadow: var(--glow);
+  border: none !important;
+  letter-spacing: 0.01em;
+}
+.btn-primary:active:not(:disabled),
+.btn-primary.is-pressed:not(:disabled) {
+  background: linear-gradient(90deg, #15803d 0%, #16a34a 60%, #22c55e 100%) !important;
+  box-shadow: var(--glow-strong);
+}
+
+/* Ghost button dark style */
+.btn-ghost {
+  border-color: var(--line) !important;
+  background: var(--surface) !important;
+  color: var(--muted) !important;
+}
+
+/* Sign-in hero brand area */
+.brand {
+  background: var(--gradient-accent-text);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+/* Role cards dark gradient */
+.role-card {
+  background: var(--gradient-card) !important;
+  border-color: var(--line) !important;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.role-card.is-selected {
+  border-color: var(--accent) !important;
+  background: var(--good-soft) !important;
+  box-shadow: var(--glow);
+}
+
+/* Inputs dark */
+.input {
+  background: var(--surface) !important;
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+.input:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(34,197,94,0.15);
+  outline: none;
+}
+
+/* App bar dark */
+.appbar {
+  background: rgba(8,13,8,0.92) !important;
+  border-bottom-color: var(--line) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Tab bar dark */
+.tabbar {
+  background: rgba(14,22,14,0.96) !important;
+  border-top-color: var(--line) !important;
+  backdrop-filter: blur(12px);
+}
+
+/* Active tab glow */
+.tab.is-on {
+  color: var(--accent) !important;
+  filter: drop-shadow(0 0 6px rgba(34,197,94,0.5));
+}
+
+/* Pill badges */
+.pill-good {
+  background: var(--good-soft) !important;
+  color: var(--accent) !important;
+  border-color: rgba(34,197,94,0.25) !important;
+}
+
+/* Person / test row hover */
+.person:active, .person.is-pressed,
+.test-row:active, .test-row.is-pressed {
+  background: rgba(34,197,94,0.07) !important;
+}
+
+/* Step indicator active */
+.steps .is-on {
+  color: var(--accent) !important;
+  border-bottom-color: var(--accent) !important;
+}
+
+/* Camera frame corners accent */
+.frame {
+  background: var(--frame) !important;
+  border: 1px solid var(--line);
+  box-shadow: var(--glow);
+}
+
+/* Segment control active */
+.segment button.is-on {
+  border-color: var(--accent) !important;
+  background: var(--good-soft) !important;
+  color: var(--accent) !important;
+}
+
+/* Meter bar */
+.meter > span { background: var(--gradient-btn) !important; }
+
+/* Result big number glow */
+.result-value {
+  background: var(--gradient-accent-text);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  filter: drop-shadow(0 0 12px rgba(34,197,94,0.4));
+}
+
+/* Dock dark */
+.dock {
+  background: rgba(14,22,14,0.96) !important;
+  border-top-color: var(--line) !important;
+  backdrop-filter: blur(12px);
+}
+
+/* Icon button */
+.icon-btn {
+  background: var(--surface) !important;
+  border-color: var(--line) !important;
+}
+.icon-btn:active, .icon-btn.is-pressed {
+  background: var(--good-soft) !important;
+  box-shadow: var(--glow);
+}
+
+/* Scrollbar (webkit) */
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: var(--paper); }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+/* Selection colour */
+::selection { background: rgba(34,197,94,0.25); color: var(--ink); }
+
+/* Sport stat card — new component class */
+.stat-card {
+  background: var(--gradient-card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: var(--glow);
+}
+.stat-card-label {
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 500;
+}
+.stat-card-value {
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  background: var(--gradient-accent-text);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  font-variant-numeric: tabular-nums;
+}
+.stat-card-unit {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Sport badge — new component class */
+.sport-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--gradient-btn);
+  color: #000;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Heartbeat pulse animation for live recording */
+@keyframes pulse-green {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0.5); }
+  50%       { box-shadow: 0 0 0 10px rgba(34,197,94,0); }
+}
+.pulse-live {
+  animation: pulse-green 1.4s ease-in-out infinite;
+}
+
+/* Shimmer loading skeleton */
+@keyframes shimmer {
+  0%   { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--surface) 25%, var(--line) 50%, var(--surface) 75%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s infinite linear;
+  border-radius: 8px;
 }

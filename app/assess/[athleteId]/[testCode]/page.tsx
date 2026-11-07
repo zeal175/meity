@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { CameraView } from "@/components/CameraView";
 import { Recorder } from "@/components/Recorder";
 import { Screen } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
@@ -11,17 +12,21 @@ import {
   CONFIDENCE_THRESHOLD,
   deviceLabel,
   formatMeasurement,
+  getHeightCalibration,
   getProtocol,
+  isValidHeightCalibration,
   parseMeasurement,
   pickBest,
   resolveVariant,
+  saveHeightCalibration,
   scoringLabel,
   statusLabel,
 } from "@/lib/domain";
+import { calibrateFromCanvas, estimateHeightFromCanvas } from "@/lib/heightEstimation";
 import { draftFromLive, recordMode, recordWindowMs } from "@/lib/measure";
 import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/select";
 import { useStore } from "@/lib/store";
-import type { Draft, Protocol } from "@/lib/types";
+import type { Draft, HeightCalibration, Protocol } from "@/lib/types";
 
 const CHECKS = [
   ["athlete", "Athlete is in frame"],
@@ -32,7 +37,7 @@ const CHECKS = [
 ] as const;
 
 type CheckId = (typeof CHECKS)[number][0];
-type Step = "brief" | "checks" | "capture" | "review";
+type Step = "brief" | "height-method" | "height-capture" | "checks" | "capture" | "review";
 
 export default function AssessmentPage() {
   const params = useParams<{ athleteId: string; testCode: string }>();
@@ -72,7 +77,27 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const [assessmentId, setAssessmentId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [heightCalibration, setHeightCalibration] = useState<HeightCalibration | null>(null);
+  const [heightReferenceCm, setHeightReferenceCm] = useState("");
+  const [heightProcessing, setHeightProcessing] = useState(false);
+  const [heightCamera, setHeightCamera] = useState<"off" | "live" | "blocked">("off");
+  const [heightQuality, setHeightQuality] = useState<number | null>(null);
+  const [heightAnnotatedImage, setHeightAnnotatedImage] = useState<string | null>(null);
   const booted = useRef(false);
+  const heightVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (protocol.code !== "height") return;
+    try {
+      setHeightCalibration(getHeightCalibration());
+    } catch (calibrationError) {
+      setError(
+        calibrationError instanceof Error
+          ? calibrationError.message
+          : "Saved height calibration could not be read.",
+      );
+    }
+  }, [protocol.code]);
 
   useEffect(() => {
     if (!db || booted.current || !athlete) return;
@@ -104,6 +129,8 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const stepIndex = step === "brief" ? 0 : step === "checks" ? 1 : step === "capture" ? 2 : filmed ? 3 : 1;
 
   function beginManual() {
+    setHeightAnnotatedImage(null);
+    setHeightQuality(null);
     setDraft({
       value: null,
       confidence: null,
@@ -117,6 +144,95 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     setManualValue("");
     setError("");
     setStep("review");
+  }
+
+  function captureCanvas(): HTMLCanvasElement | null {
+    const video = heightVideoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setError("Camera feed is not ready. Wait for the full-body preview, then try again.");
+      return null;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setError("The camera frame could not be captured. Try again or use manual entry.");
+      return null;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  async function calibrateHeight() {
+    const knownHeightCm = Number(heightReferenceCm);
+    if (!Number.isFinite(knownHeightCm) || knownHeightCm < 50 || knownHeightCm > 250) {
+      setError("Enter the reference person's measured height from 50 to 250 cm.");
+      return;
+    }
+    const canvas = captureCanvas();
+    if (!canvas) return;
+    setError("");
+    setHeightProcessing(true);
+    try {
+      const result = await calibrateFromCanvas(canvas, knownHeightCm);
+      if (!result.success || !result.calibration) {
+        setError(result.errorMessage || "Calibration failed. Adjust framing and try again.");
+        return;
+      }
+      saveHeightCalibration(result.calibration);
+      setHeightCalibration(result.calibration);
+      setNotice(`Calibration saved using a ${knownHeightCm} cm reference.`);
+    } catch (calibrationError) {
+      setError(
+        calibrationError instanceof Error
+          ? `Calibration could not be saved: ${calibrationError.message}`
+          : "Calibration could not be saved. Check browser storage and retry.",
+      );
+    } finally {
+      setHeightProcessing(false);
+    }
+  }
+
+  async function captureHeight() {
+    if (!heightCalibration || !isValidHeightCalibration(heightCalibration)) {
+      setError("Calibrate with a person of known measured height before estimating.");
+      return;
+    }
+    const canvas = captureCanvas();
+    if (!canvas) return;
+    setError("");
+    setHeightProcessing(true);
+    try {
+      const result = await estimateHeightFromCanvas(canvas, heightCalibration);
+      if (!result.success || result.heightCm == null) {
+        setError(result.errorMessage || "Height could not be estimated from this frame. Adjust the setup and retry.");
+        return;
+      }
+      setHeightAnnotatedImage(result.annotatedImageUrl ?? null);
+      setHeightQuality(result.qualityScore ?? null);
+      setDraft({
+        value: result.heightCm,
+        confidence: null,
+        validity: "valid",
+        method: "ai",
+        invalidReason: null,
+        feedback:
+          "Camera estimate based on a calibrated silhouette and feet baseline. This heuristic has not been validated against a stadiometer and is not a certified measurement.",
+        modelVersion: "mediapipe-height-silhouette-calibration-1",
+        durationMs: null,
+      });
+      setHeightCamera("off");
+      setStep("review");
+    } catch (heightError) {
+      setError(
+        heightError instanceof Error
+          ? `Height inference failed: ${heightError.message}`
+          : "Height inference failed. Retry capture or enter a manual measurement.",
+      );
+    } finally {
+      setHeightProcessing(false);
+    }
   }
 
   function save(next: Draft) {
@@ -214,7 +330,8 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           filmed={filmed}
           onNext={() => {
             setError("");
-            if (filmed) setStep("checks");
+            if (protocol.code === "height") setStep("height-method");
+            else if (filmed) setStep("checks");
             else beginManual();
           }}
           onSeparate={
@@ -227,6 +344,110 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
               : undefined
           }
         />
+      ) : null}
+
+      {step === "height-method" ? (
+        <section>
+          <h2>Choose height measurement method</h2>
+          <p className="note">
+            AI height requires a reference calibration in this camera setup. It is an estimate, not a stadiometer
+            reading. Manual entry preserves the value entered by the coach.
+          </p>
+          <div className="actions" style={{ marginTop: 20 }}>
+            <button className="btn btn-primary" type="button" onClick={() => { setError(""); setStep("height-capture"); }}>
+              AI measurement
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={beginManual}>
+              Manual entry
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={() => setStep("brief")}>
+              Back
+            </button>
+          </div>
+          {error ? <p className="error">{error}</p> : null}
+        </section>
+      ) : null}
+
+      {step === "height-capture" ? (
+        <section>
+          <h2>Calibrated camera estimate</h2>
+          <p className="note" style={{ marginTop: 12 }}>
+            Use the same camera position, distance, and floor baseline for calibration and measurement. This method
+            cannot correct for camera perspective changes.
+          </p>
+          <CameraView
+            videoRef={heightVideoRef}
+            cameraState={heightCamera}
+            onCameraState={setHeightCamera}
+            onCameraError={setError}
+            allowCameraSwitch={false}
+            guideLineFraction={heightCalibration?.feetLineFrac ?? 0.92}
+          />
+          {!heightCalibration ? (
+            <div className="block">
+              <p className="section-label">Calibrate first</p>
+              <p className="field-hint">
+                Enter a reference person's separately measured height, stand them in the same position, then capture
+                calibration. Calibration is stored on this device.
+              </p>
+              <label className="field" style={{ maxWidth: 360 }}>
+                <span className="field-label">Reference height (cm)</span>
+                <input
+                  className="input"
+                  type="number"
+                  min="50"
+                  max="250"
+                  step="0.1"
+                  value={heightReferenceCm}
+                  onChange={(event) => setHeightReferenceCm(event.target.value)}
+                />
+              </label>
+            </div>
+          ) : (
+            <p className="field-hint">
+              Calibrated with {heightCalibration.referenceHeightCm} cm on {heightCalibration.referenceImageWidth} ×{" "}
+              {heightCalibration.referenceImageHeight} pixels. Recalibrate if camera placement changes.
+            </p>
+          )}
+          {error ? <p className="error" role="alert">{error}</p> : null}
+          <div className="actions" style={{ marginTop: 20 }}>
+            {heightCamera !== "live" ? (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={heightProcessing}
+                onClick={() => { setError(""); setHeightCamera("live"); }}
+              >
+                {heightCamera === "blocked" ? "Retry camera" : "Start camera"}
+              </button>
+            ) : heightProcessing ? (
+              <button className="btn btn-primary" type="button" disabled>
+                Processing captured frame…
+              </button>
+            ) : !heightCalibration ? (
+              <button className="btn btn-primary" type="button" onClick={() => void calibrateHeight()}>
+                Capture calibration frame
+              </button>
+            ) : (
+              <>
+                <button className="btn btn-primary" type="button" onClick={() => void captureHeight()}>
+                  Capture and estimate height
+                </button>
+                <button className="btn btn-ghost" type="button" onClick={() => setHeightCalibration(null)}>
+                  Recalibrate
+                </button>
+              </>
+            )}
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={heightProcessing}
+              onClick={() => { setHeightCamera("off"); setError(""); setStep("height-method"); }}
+            >
+              Back
+            </button>
+          </div>
+        </section>
       ) : null}
 
       {step === "checks" ? (
@@ -303,12 +524,14 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         <Review
           protocol={protocol}
           draft={draft}
+          heightAnnotatedImage={draft.method === "ai" ? heightAnnotatedImage : null}
+          heightQuality={draft.method === "ai" ? heightQuality : null}
           manualValue={manualValue}
           onManual={setManualValue}
           onRetake={() => {
             setDraft(null);
             setError("");
-            setStep(filmed ? "capture" : "brief");
+            setStep(draft.method === "ai" && protocol.code === "height" ? "height-capture" : filmed ? "capture" : protocol.code === "height" ? "height-method" : "brief");
           }}
           onManualInstead={
             allowsManualEntry(protocol.code)
@@ -346,7 +569,9 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           ) : null}
         </section>
       ) : null}
-      {error && step !== "review" ? <p className="error">{error}</p> : null}
+      {error && step !== "review" && step !== "height-method" && step !== "height-capture" ? (
+        <p className="error">{error}</p>
+      ) : null}
     </>
   );
 }
@@ -421,6 +646,8 @@ function Brief({
 function Review({
   protocol,
   draft,
+  heightAnnotatedImage,
+  heightQuality,
   manualValue,
   onManual,
   onRetake,
@@ -430,6 +657,8 @@ function Review({
 }: {
   protocol: Protocol;
   draft: Draft;
+  heightAnnotatedImage: string | null;
+  heightQuality: number | null;
   manualValue: string;
   onManual: (value: string) => void;
   onRetake: () => void;
@@ -486,6 +715,21 @@ function Review({
         </span>{" "}
         <span className="pill">{manual ? "Manual" : "AI"}</span>
       </p>
+      {heightAnnotatedImage ? (
+        <figure style={{ maxWidth: 520, margin: "20px 0" }}>
+          {/* This annotation is rendered from the captured frame, not a live preview. */}
+          <img
+            src={heightAnnotatedImage}
+            alt="Captured frame annotated with detected head vertex and feet baseline"
+            style={{ display: "block", width: "100%", borderRadius: 12 }}
+          />
+          {heightQuality != null ? (
+            <figcaption className="field-hint">
+              Capture-quality heuristic: {heightQuality}/100. This is not a validated accuracy or confidence score.
+            </figcaption>
+          ) : null}
+        </figure>
+      ) : null}
       {draft.confidence != null ? (
         <div style={{ marginTop: 18 }}>
           <p className="meta">Confidence {draft.confidence}</p>

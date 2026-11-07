@@ -14,6 +14,7 @@ import {
   formatWhen,
   getProtocol,
   isMinor,
+  methodLabel,
   pickBest,
 } from "@/lib/domain";
 import { attemptsFor, canCapture, consentFor } from "@/lib/select";
@@ -163,10 +164,12 @@ function Detail() {
                         </p>
                       </div>
                       <div className="person-side">
-                        <span className="pill">On device</span>
+                        <span className="pill">
+                          {best?.method === "demo" ? methodLabel(best.method) : "On device"}
+                        </span>
                         <span className="meta">
                           {best && protocol && best.value != null
-                            ? `Best ${formatMeasurement(best.value, protocol)} ${protocol.unit}`
+                            ? `${best.method === "demo" ? `${methodLabel(best.method)} · ` : "Best "}${formatMeasurement(best.value, protocol)} ${protocol.unit}`
                             : "No valid score"}
                         </span>
                       </div>

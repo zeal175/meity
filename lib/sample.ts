@@ -2,10 +2,45 @@ import { createAthlete, grantConsent, saveAttempt } from "./actions";
 import type { DB } from "./types";
 
 const FULL = { capture: true, storage: true, analysis: true, sharing: false };
+const SAMPLE_ATTEMPT_IDS = new Set([
+  "att_ananya_1",
+  "att_ananya_2",
+  "att_ananya_3",
+  "att_kavya_1",
+  "att_kavya_2",
+]);
 
-/** A small class so the report, consent gate, and queue are visible immediately. */
+export function markExistingSampleAttempts(db: DB): DB {
+  if (
+    !db.attempts.some(
+      (attempt) =>
+        SAMPLE_ATTEMPT_IDS.has(attempt.id) ||
+        attempt.modelVersion === "prototype-rules-0",
+    )
+  ) {
+    return db;
+  }
+  return {
+    ...db,
+    attempts: db.attempts.map((attempt) =>
+      SAMPLE_ATTEMPT_IDS.has(attempt.id) || attempt.modelVersion === "prototype-rules-0"
+        ? {
+            ...attempt,
+            method: "demo",
+            confidence: null,
+            modelVersion: "demo-only",
+            feedback: "Demonstration sample only. This is not a measured athlete result.",
+          }
+        : attempt,
+    ),
+  };
+}
+
+/** Adds clearly labelled demonstration records for previewing screens and reports. */
 export function loadSample(db: DB, actor: string): DB {
-  if (db.athletes.some((athlete) => athlete.id === "ath_ananya")) return db;
+  if (db.athletes.some((athlete) => athlete.id === "ath_ananya")) {
+    return markExistingSampleAttempts(db);
+  }
 
   let next = createAthlete(db, {
     id: "ath_ananya",
@@ -63,43 +98,43 @@ export function loadSample(db: DB, actor: string): DB {
   next = saveAttempt(next, {
     ...sit,
     id: "att_ananya_1",
-    mediaId: "med_ananya_1",
+    mediaId: null,
     value: 24,
-    confidence: 88,
+    confidence: null,
     validity: "valid",
-    method: "ai",
+    method: "demo",
     invalidReason: null,
-    feedback: "Knees stayed extended and the reach was held.",
+    feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 6000,
-    modelVersion: "prototype-rules-0",
+    modelVersion: "demo-only",
   });
   next = saveAttempt(next, {
     ...sit,
     assessmentId: "asm_ananya_sit",
     id: "att_ananya_2",
-    mediaId: "med_ananya_2",
+    mediaId: null,
     value: 31,
-    confidence: 64,
+    confidence: null,
     validity: "invalid",
-    method: "ai",
+    method: "demo",
     invalidReason: "Knees bent",
-    feedback: "Assessor marked this attempt invalid.",
+    feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 5000,
-    modelVersion: "prototype-rules-0",
+    modelVersion: "demo-only",
   });
   next = saveAttempt(next, {
     ...sit,
     assessmentId: "asm_ananya_sit",
     id: "att_ananya_3",
-    mediaId: "med_ananya_3",
+    mediaId: null,
     value: 29,
-    confidence: 91,
+    confidence: null,
     validity: "valid",
-    method: "ai",
+    method: "demo",
     invalidReason: null,
-    feedback: "Knees stayed extended and the reach was held.",
+    feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 7000,
-    modelVersion: "prototype-rules-0",
+    modelVersion: "demo-only",
   });
 
   next = saveAttempt(next, {
@@ -112,14 +147,14 @@ export function loadSample(db: DB, actor: string): DB {
     variantLabel: "12 and over",
     deviceInfo: "Sample device",
     value: 178,
-    confidence: 84,
+    confidence: null,
     validity: "valid",
-    method: "ai",
+    method: "demo",
     invalidReason: null,
-    feedback: "Two-foot take-off and landing, with the feet starting behind the line.",
+    feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 4000,
-    modelVersion: "prototype-rules-0",
-    mediaId: "med_kavya_1",
+    modelVersion: "demo-only",
+    mediaId: null,
   });
   next = saveAttempt(next, {
     id: "att_kavya_2",
@@ -131,14 +166,14 @@ export function loadSample(db: DB, actor: string): DB {
     variantLabel: "12 and over",
     deviceInfo: "Sample device",
     value: 191,
-    confidence: 90,
+    confidence: null,
     validity: "valid",
-    method: "ai",
+    method: "demo",
     invalidReason: null,
-    feedback: "Two-foot take-off and landing, with the feet starting behind the line.",
+    feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 4500,
-    modelVersion: "prototype-rules-0",
-    mediaId: "med_kavya_2",
+    modelVersion: "demo-only",
+    mediaId: null,
   });
 
   return next;

@@ -14,6 +14,7 @@ import {
   formatWhen,
   getProtocol,
   ageGroup,
+  methodLabel,
   pickBest,
   statusLabel,
 } from "@/lib/domain";
@@ -138,8 +139,9 @@ function Report() {
           <span className="result-unit">{protocol.unit}</span>
         </p>
         <p className="note" style={{ marginTop: 14 }}>
-          {protocol.higherIsBetter ? "Higher is better." : "Faster is better."} Invalid attempts stay on the
-          record and do not take the best score.
+          {attempts.some((attempt) => attempt.method === "demo")
+            ? "Demonstration data only: this score is synthetic and is not an athlete measurement."
+            : `${protocol.higherIsBetter ? "Higher is better." : "Faster is better."} Invalid attempts stay on the record and do not take the best score.`}
         </p>
       </section>
 
@@ -159,7 +161,7 @@ function Report() {
                 {attempt.value == null ? "—" : `${formatMeasurement(attempt.value, protocol)} ${protocol.unit}`}
               </p>
               <p className="meta">
-                {attempt.method === "ai" ? "AI" : "Manual"}
+                {methodLabel(attempt.method)}
                 {attempt.confidence != null ? ` · confidence ${attempt.confidence}` : ""}
                 {attempt.modelVersion ? ` · ${attempt.modelVersion}` : ""}
               </p>
@@ -194,7 +196,7 @@ function Report() {
                   </div>
                   <span className="meta">
                     {itemBest && itemProtocol && itemBest.value != null
-                      ? `${formatMeasurement(itemBest.value, itemProtocol)} ${itemProtocol.unit}`
+                      ? `${itemBest.method === "demo" ? `${methodLabel(itemBest.method)} · ` : ""}${formatMeasurement(itemBest.value, itemProtocol)} ${itemProtocol.unit}`
                       : "No valid score"}
                   </span>
                 </Link>

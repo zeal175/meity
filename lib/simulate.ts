@@ -2,9 +2,8 @@ import { MODEL_VERSION } from "./domain";
 import type { Draft, Protocol } from "./types";
 
 /**
- * Stand-in for the on-device pipeline: detect, pose, measure, validate.
- * The draft shape is what a real engine should return. This build does not
- * read video pixels. A recording under two seconds is rejected outright.
+ * Generates demonstration-only values and must never be used by assessment capture.
+ * This function does not read video pixels or measure an athlete.
  */
 
 const RANGE: Partial<Record<Protocol["code"], [number, number]>> = {
@@ -40,11 +39,11 @@ export function simulateAttempt(options: {
   if (elapsedMs < 2000) {
     return {
       value: null,
-      confidence: 28,
+      confidence: null,
       validity: "recapture",
-      method: "ai",
+      method: "demo",
       invalidReason: "Recording was too short to measure.",
-      feedback: "Record the attempt again, or enter the result manually.",
+      feedback: "Demonstration only. No athlete measurement was produced.",
       modelVersion: MODEL_VERSION,
       durationMs: elapsedMs,
     };
@@ -54,11 +53,11 @@ export function simulateAttempt(options: {
   if (!range) {
     return {
       value: null,
-      confidence: 0,
+      confidence: null,
       validity: "recapture",
-      method: "ai",
+      method: "demo",
       invalidReason: "This test is not measured in this build.",
-      feedback: "Enter the result manually.",
+      feedback: "Demonstration only. No athlete measurement was produced.",
       modelVersion: MODEL_VERSION,
       durationMs: elapsedMs,
     };
@@ -67,19 +66,18 @@ export function simulateAttempt(options: {
   const raw = range[0] + unit(seed) * (range[1] - range[0]);
   const factor = 10 ** protocol.precision;
   const value = Math.round(raw * factor) / factor;
-  const confidence = 76 + Math.round(unit(`${seed}:c`) * 18);
   const feedback =
     protocol.code === "sit-ups"
-      ? `Counted reps inside the ${variantLabel.toLowerCase()}.`
+      ? `Simulated demonstration value for the ${variantLabel.toLowerCase()}; not measured.`
       : (VALID_FEEDBACK[protocol.code] ?? "Attempt met the visible protocol checks.");
 
   return {
     value,
-    confidence,
+    confidence: null,
     validity: "valid",
-    method: "ai",
+    method: "demo",
     invalidReason: null,
-    feedback,
+    feedback: `Demonstration sample only. Not a measured athlete result. ${feedback}`,
     modelVersion: MODEL_VERSION,
     durationMs: elapsedMs,
   };

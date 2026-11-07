@@ -1,7 +1,64 @@
-import type { AgeGroup, Attempt, Protocol, Sex, TestCode } from "./types";
+import type { AgeGroup, Attempt, HeightCalibration, Method, Protocol, Sex, TestCode } from "./types";
 
 export const CONFIDENCE_THRESHOLD = 60;
 export const MODEL_VERSION = "prototype-rules-0";
+export const HEIGHT_CALIBRATION_STORAGE_KEY = "athletevision.height_calibration";
+
+export function isValidHeightCalibration(value: unknown): value is HeightCalibration {
+  if (!value || typeof value !== "object") return false;
+  const calibration = value as Partial<HeightCalibration>;
+  const calibratedAt = calibration.calibratedAt;
+  return (
+    typeof calibration.referenceHeightCm === "number" &&
+    Number.isFinite(calibration.referenceHeightCm) &&
+    calibration.referenceHeightCm >= 50 &&
+    calibration.referenceHeightCm <= 250 &&
+    typeof calibration.referencePixelHeight === "number" &&
+    Number.isFinite(calibration.referencePixelHeight) &&
+    calibration.referencePixelHeight > 50 &&
+    typeof calibration.referenceImageWidth === "number" &&
+    Number.isFinite(calibration.referenceImageWidth) &&
+    calibration.referenceImageWidth > 0 &&
+    typeof calibration.referenceImageHeight === "number" &&
+    Number.isFinite(calibration.referenceImageHeight) &&
+    calibration.referenceImageHeight > 0 &&
+    typeof calibration.feetLineFrac === "number" &&
+    Number.isFinite(calibration.feetLineFrac) &&
+    calibration.feetLineFrac > 0.5 &&
+    calibration.feetLineFrac < 1 &&
+    typeof calibratedAt === "string" &&
+    calibratedAt !== "prototype-default" &&
+    !Number.isNaN(Date.parse(calibratedAt))
+  );
+}
+
+export function getHeightCalibration(): HeightCalibration | null {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be loaded in a browser.");
+  }
+  const raw = window.localStorage.getItem(HEIGHT_CALIBRATION_STORAGE_KEY);
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Saved height calibration is unreadable. Recalibrate before measuring.");
+  }
+  if (!isValidHeightCalibration(parsed)) {
+    throw new Error("Saved height calibration is invalid. Recalibrate before measuring.");
+  }
+  return parsed;
+}
+
+export function saveHeightCalibration(calibration: HeightCalibration): void {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be saved in a browser.");
+  }
+  if (!isValidHeightCalibration(calibration)) {
+    throw new Error("The height calibration values are invalid.");
+  }
+  window.localStorage.setItem(HEIGHT_CALIBRATION_STORAGE_KEY, JSON.stringify(calibration));
+}
 
 export const PROTOCOLS: Protocol[] = [
   {
@@ -10,20 +67,21 @@ export const PROTOCOLS: Protocol[] = [
     measures: "Stature, barefoot, feet to vertex",
     unit: "cm",
     precision: 0,
-    min: 0,
+    min: 30,
     attempts: 1,
     higherIsBetter: true,
     phase: "mvp",
     capture: "manual",
-    objective: "Record standing height from a stadiometer.",
-    equipment: ["Stadiometer", "Flat floor"],
+    objective: "Record standing height manually or use an experimental calibrated camera estimate.",
+    equipment: ["Stadiometer for manual entry", "Fixed camera and measured reference for AI estimate"],
     procedure: [
       "Athlete stands barefoot, heels together, looking straight ahead.",
-      "Read the vertex and enter the height in centimetres.",
+      "For manual measurement, read the vertex and enter the height in centimetres.",
+      "AI estimation requires a measured reference person and unchanged camera position, angle, distance, and framing.",
     ],
     valid: ["Single reading from the stadiometer."],
     invalid: [],
-    framing: "No camera. Enter the instrument reading.",
+    framing: "Manual measurement is always available. Camera-based height is experimental and requires calibration.",
   },
   {
     code: "weight",
@@ -326,6 +384,7 @@ export function pickBest(attempts: Attempt[], higherIsBetter: boolean): Attempt 
 }
 
 export function formatMeasurement(value: number, protocol: Protocol): string {
+  if (protocol.code === "height") return String(value);
   if (protocol.code === "endurance") {
     const minutes = Math.floor(value / 60);
     const seconds = value - minutes * 60;
@@ -355,9 +414,21 @@ export function formatWhen(iso: string): string {
   });
 }
 
+export function methodLabel(method: Method): string {
+  if (method === "ai") return "AI";
+  if (method === "demo") return "Demo sample";
+  return "Manual";
+}
+
 export function parseMeasurement(raw: string, protocol: Protocol): number | null {
   const value = Number(raw);
   if (!Number.isFinite(value)) return null;
+  if (protocol.code === "height") {
+    return value >= 30 && value <= 300 ? value : null;
+  }
+  if (protocol.code === "sit-ups") {
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  }
   if (value < protocol.min || value > 100000) return null;
   const factor = 10 ** protocol.precision;
   return Math.round(value * factor) / factor;

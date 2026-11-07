@@ -3,7 +3,9 @@ import {
   ageGroup,
   ageYears,
   bodyMassIndex,
+  formatMeasurement,
   getProtocol,
+  isValidHeightCalibration,
   isMinor,
   parseMeasurement,
   pickBest,
@@ -35,7 +37,8 @@ import {
   summarizePosePerf,
 } from "../lib/device";
 import { simulateAttempt } from "../lib/simulate";
-import { emptyDb, type Protocol } from "../lib/types";
+import { convertCalibratedPixelHeight } from "../lib/heightEstimation";
+import { emptyDb, type HeightCalibration, type Protocol } from "../lib/types";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
@@ -67,6 +70,30 @@ assert(getProtocol("sprint-30")?.precision === 2, "Sprint stores hundredths");
 assert(getProtocol("weight")?.precision === 0, "Weight is whole kilograms");
 assert(parseMeasurement("54.6", getProtocol("weight") as Protocol) === 55, "Weight 54.6 stores as 55");
 assert(parseMeasurement("5.426", getProtocol("sprint-30") as Protocol) === 5.43, "Sprint 5.426 stores as 5.43");
+assert(parseMeasurement("167.35", getProtocol("height") as Protocol) === 167.35, "Height keeps decimal values");
+assert(parseMeasurement("12.5", getProtocol("sit-ups") as Protocol) === null, "Sit-up counts reject fractional reps");
+assert(formatMeasurement(167.35, getProtocol("height") as Protocol) === "167.35", "Height display retains precision");
+const heightCalibration: HeightCalibration = {
+  referenceHeightCm: 170,
+  referencePixelHeight: 312,
+  referenceImageWidth: 640,
+  referenceImageHeight: 480,
+  feetLineFrac: 0.92,
+  calibratedAt: "2026-04-04T10:00:00.000Z",
+};
+assert(isValidHeightCalibration(heightCalibration), "A measured height calibration is accepted");
+assert(
+  !isValidHeightCalibration({ ...heightCalibration, calibratedAt: "prototype-default" }),
+  "Placeholder height calibration is rejected",
+);
+assert(
+  convertCalibratedPixelHeight(350, 480, heightCalibration) === 190.7,
+  "Height conversion scales the reference to image resolution",
+);
+assert(
+  convertCalibratedPixelHeight(350, 0, heightCalibration) === null,
+  "Height conversion rejects invalid image dimensions",
+);
 assert(bodyMassIndex(170, 68) === 23.5, "BMI uses height and weight");
 assert(recordWindowMs("sit-ups", "U-12") === 45000 && recordWindowMs("sit-ups", "12+") === 45000, "Sit-up window is 45s");
 
@@ -146,6 +173,43 @@ assert(attemptsFor(capped, "asm_cap").length === 1, "Sit-ups keep a single trial
 assert(capped.media.length === 1, "Extra sit-up did not store media");
 assert(capped.media[0]?.cloudPath === null, "Cap media stays local");
 
+const heightAthlete = createAthlete(emptyDb(), {
+  id: "ath_height",
+  name: "Height Test",
+  dob: "2015-04-12",
+  sex: "female",
+  organisation: "School",
+  guardianName: "Parent",
+  actor: "Coach",
+});
+const savedHeight = saveAttempt(heightAthlete, {
+  id: "attempt_height",
+  assessmentId: null,
+  newAssessmentId: "assessment_height",
+  athleteId: "ath_height",
+  assessorName: "Coach",
+  testCode: "height",
+  variantLabel: "U-12",
+  deviceInfo: "Test device",
+  value: 167.35,
+  confidence: null,
+  validity: "valid",
+  method: "ai",
+  invalidReason: null,
+  feedback: "Calibrated camera estimate.",
+  durationMs: null,
+  modelVersion: "mediapipe-height-silhouette-calibration-1",
+  mediaId: null,
+});
+assert(
+  savedHeight.attempts[0]?.value === 167.35 &&
+    savedHeight.attempts[0]?.method === "ai" &&
+    savedHeight.attempts[0]?.confidence === null &&
+    savedHeight.assessments[0]?.athleteId === "ath_height" &&
+    Boolean(savedHeight.attempts[0]?.createdAt && savedHeight.assessments[0]?.capturedAt),
+  "AI height value, method, and timestamps pass through existing result storage",
+);
+
 const sprint = getProtocol("sprint-30") as Protocol;
 const times = pickBest(
   [
@@ -163,8 +227,11 @@ const measured = simulateAttempt({
   elapsedMs: 4000,
   variantLabel: "45 second window",
 });
-assert(measured.validity === "valid" && measured.confidence != null && measured.confidence >= 60, "Long clip measures");
-assert(measured.modelVersion === "prototype-rules-0", "Model version is the rules stand-in");
+assert(
+  measured.validity === "valid" && measured.value != null && measured.confidence === null && measured.method === "demo",
+  "Long demo clip remains explicitly simulated without fabricated confidence",
+);
+assert(measured.modelVersion === "prototype-rules-0", "Demo model version is recorded");
 
 const short = simulateAttempt({
   protocol: sitUps,

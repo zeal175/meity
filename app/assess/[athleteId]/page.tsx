@@ -29,9 +29,10 @@ export default function TestCatalogPage() {
           <p className="kicker">{athlete.name}</p>
           <h1>Choose a test</h1>
           <p className="lede">
-            Eight tests open the camera full screen. Sit-ups count a legal return to the mat in 45 seconds. Sit and
+            Eight tests open the camera full screen. Height offers an experimental calibrated camera estimate or
+            manual entry; weight stays on the instrument. Sit-ups count a legal return to the mat in 45 seconds. Sit and
             reach is read from the floor tape. Timed tests use the recording clock to 0.01 s. Jump and throw tests are
-            filmed, then the tape reading is entered. Height and weight stay on the instrument.
+            filmed, then the tape reading is entered.
           </p>
           <section className="block">
             <h2>Camera</h2>
@@ -48,6 +49,7 @@ export default function TestCatalogPage() {
 }
 
 function badge(code: TestCode): string {
+  if (code === "height") return "AI + manual";
   const mode = recordMode(code);
   if (mode === "reps") return "Counted live";
   if (mode === "clock") return "Timed live";
