@@ -60,7 +60,7 @@ function AthleteList({ coach, onSample }: { coach: boolean; onSample: () => void
           {sampleLoaded ? null : (
             <div className="actions" style={{ marginTop: 20 }}>
               <button className="btn btn-ghost" type="button" onClick={onSample}>
-                Load a sample class
+                Load demo class
               </button>
             </div>
           )}
@@ -92,7 +92,7 @@ function AthleteList({ coach, onSample }: { coach: boolean; onSample: () => void
           {sampleLoaded ? null : (
             <div className="actions" style={{ marginTop: 28 }}>
               <button className="btn btn-ghost" type="button" onClick={onSample}>
-                Load a sample class
+                Load demo class
               </button>
             </div>
           )}

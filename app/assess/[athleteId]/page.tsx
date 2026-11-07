@@ -27,18 +27,28 @@ export default function TestCatalogPage() {
           <p className="kicker">{athlete.name}</p>
           <h1>Choose a test</h1>
           <p className="lede">
-            Four tests are measured in the app. The rest are entered by hand, using the same result record.
+            Height offers an experimental calibrated camera estimate or manual entry. Sit-ups use an
+            experimental pose-based count that is not validated for official scoring. Other available tests
+            use assessor-entered measurements. The 4 × 10 m shuttle is unavailable until its AI checks are
+            implemented.
           </p>
           <section className="block">
-            <h2>Measured in the app</h2>
-            <Catalog codes={PROTOCOLS.filter((item) => item.capture === "ai").map((item) => item.code)} />
+            <h2>Available tests</h2>
+            <p className="note" style={{ marginTop: 8 }}>
+              Height estimates are unvalidated and require camera calibration. Sit-ups use an experimental
+              pose counter; enter all other values from an assessor or instrument.
+            </p>
+            <Catalog
+              codes={PROTOCOLS.filter(
+                (item) => item.code !== "shuttle",
+              ).map((item) => item.code)}
+            />
           </section>
           <section className="block">
-            <h2>Entered by the assessor</h2>
+            <h2>Unavailable</h2>
             <p className="note" style={{ marginTop: 8 }}>
-              Height and weight come from instruments. The other tests here wait on a later measurement pass.
+              4 × 10 m shuttle requires AI line-touch verification. There is no manual scoring fallback.
             </p>
-            <Catalog codes={PROTOCOLS.filter((item) => item.capture === "manual").map((item) => item.code)} />
           </section>
         </>
       ) : null}
@@ -69,8 +79,14 @@ function Catalog({ codes }: { codes: string[] }) {
               </p>
             </div>
             <div className="test-side">
-              <span className={protocol.capture === "ai" ? "pill pill-good" : "pill"}>
-                {protocol.capture === "ai" ? "On device" : protocol.phase === "mvp" ? "Instrument" : "Manual for now"}
+              <span className="pill">
+                {protocol.code === "height"
+                  ? "Experimental AI · Manual"
+                  : protocol.code === "weight"
+                    ? "Instrument"
+                    : protocol.code === "sit-ups"
+                      ? "Experimental AI"
+                      : "Manual entry"}
               </span>
               <span className="meta">{variant.label}</span>
             </div>

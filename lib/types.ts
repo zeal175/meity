@@ -3,7 +3,7 @@ export type Sex = "female" | "male";
 export type AgeGroup = "U-12" | "12+";
 export type SyncStatus = "queued" | "synced";
 export type Validity = "valid" | "invalid" | "recapture";
-export type Method = "ai" | "manual";
+export type Method = "ai" | "manual" | "demo";
 export type CaptureMode = "ai" | "manual";
 export type Phase = "mvp" | "later";
 
@@ -120,6 +120,15 @@ export interface Draft {
   feedback: string | null;
   modelVersion: string | null;
   durationMs: number | null;
+}
+
+export interface HeightCalibration {
+  referenceHeightCm: number;
+  referencePixelHeight: number;
+  referenceImageWidth: number;
+  referenceImageHeight: number;
+  feetLineFrac: number;
+  calibratedAt: string;
 }
 
 export interface Protocol {

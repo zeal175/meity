@@ -1,4 +1,4 @@
-import { getProtocol, pickBest, formatMeasurement } from "./domain";
+import { getProtocol, methodLabel, pickBest, formatMeasurement } from "./domain";
 import type { Assessment, Consent, DB, TestCode } from "./types";
 
 export function consentFor(db: DB, athleteId: string): Consent | undefined {
@@ -48,5 +48,6 @@ export function athleteSummary(db: DB, athleteId: string): string | null {
   if (!protocol) return null;
   const best = pickBest(attemptsFor(db, latest.id), protocol.higherIsBetter);
   if (!best || best.value == null) return `${protocol.name} · no valid score`;
-  return `${protocol.name} · ${formatMeasurement(best.value, protocol)} ${protocol.unit}`;
+  const demo = best.method === "demo" ? `${methodLabel(best.method)} · ` : "";
+  return `${demo}${protocol.name} · ${formatMeasurement(best.value, protocol)} ${protocol.unit}`;
 }

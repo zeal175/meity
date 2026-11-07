@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FrameCorners } from "./Icons";
+import type { PoseLandmark } from "../lib/situps";
 
 // ─── MediaPipe landmark indices ───────────────────────────────────────────────
 const LM = {
@@ -70,15 +71,26 @@ const DOT_INDICES = [
   LM.L_HIP,      LM.R_HIP,
   LM.L_KNEE,     LM.R_KNEE,
   LM.L_ANKLE,    LM.R_ANKLE,
+  LM.L_HEEL,     LM.R_HEEL,
+  LM.L_FOOT,     LM.R_FOOT,
 ];
 
 type AlignStatus = "green" | "yellow" | "red";
 
-interface PoseLandmark {
-  x: number;
-  y: number;
-  z: number;
-  visibility?: number;
+const LANDMARK_NAMES = [
+  "nose", "left eye inner", "left eye", "left eye outer", "right eye inner", "right eye",
+  "right eye outer", "left ear", "right ear", "mouth left", "mouth right", "left shoulder",
+  "right shoulder", "left elbow", "right elbow", "left wrist", "right wrist", "left pinky",
+  "right pinky", "left index", "right index", "left thumb", "right thumb", "left hip",
+  "right hip", "left knee", "right knee", "left ankle", "right ankle", "left heel",
+  "right heel", "left foot", "right foot",
+];
+
+export interface PoseDebugState {
+  movementState: string;
+  validReps: number;
+  invalidReps: number;
+  lastEvent: string;
 }
 
 // ─── Alignment logic ─────────────────────────────────────────────────────────
@@ -103,10 +115,12 @@ function computeAlignment(lms: PoseLandmark[]): { status: AlignStatus; message: 
 
   const lAnkVis = vis(LM.L_ANKLE) > VT;
   const rAnkVis = vis(LM.R_ANKLE) > VT;
-  if (!lAnkVis && !rAnkVis) return { status: "yellow", message: "Move closer" };
+  if (!lAnkVis && !rAnkVis) {
+    return { status: "yellow", message: "Move back or tilt the camera to include your feet" };
+  }
 
   const ankY = Math.max(lms[LM.L_ANKLE]?.y ?? 0, lms[LM.R_ANKLE]?.y ?? 0);
-  if (ankY < 0.6) return { status: "yellow", message: "Move closer" };
+  if (ankY < 0.6) return { status: "yellow", message: "Aim the camera lower to include your feet" };
 
   const shoulderY = ((lms[LM.L_SHOULDER]?.y ?? 0) + (lms[LM.R_SHOULDER]?.y ?? 0)) / 2;
   const hipY = ((lms[LM.L_HIP]?.y ?? 0) + (lms[LM.R_HIP]?.y ?? 0)) / 2;
@@ -167,23 +181,52 @@ export interface CameraViewProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   cameraState: "off" | "live" | "blocked";
   onCameraState: (state: "off" | "live" | "blocked") => void;
+  onCameraError?: (message: string) => void;
+  onPoseFrame?: (landmarks: PoseLandmark[] | null, timestampMs: number) => void;
+  onPoseStatus?: (ready: boolean, status: string) => void;
+  poseDebugState?: PoseDebugState;
+  guideLineFraction?: number;
+  allowCameraSwitch?: boolean;
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
-export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewProps) {
+export function CameraView({
+  videoRef,
+  cameraState,
+  onCameraState,
+  onCameraError,
+  onPoseFrame,
+  onPoseStatus,
+  poseDebugState,
+  guideLineFraction,
+  allowCameraSwitch = true,
+}: CameraViewProps) {
   const canvasRef   = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const poseFrameCallbackRef = useRef(onPoseFrame);
+  const poseStatusCallbackRef = useRef(onPoseStatus);
+  const cameraErrorCallbackRef = useRef(onCameraError);
+  poseFrameCallbackRef.current = onPoseFrame;
+  poseStatusCallbackRef.current = onPoseStatus;
+  cameraErrorCallbackRef.current = onCameraError;
   const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
   const [alignment, setAlignment] = useState<{ status: AlignStatus; message: string }>({
     status: "yellow", message: "Enable camera to begin",
   });
+  const alignmentRef = useRef(alignment);
+  const [debugOpen, setDebugOpen] = useState(false);
 
   // Debug state
   const [debugInfo, setDebugInfo] = useState({
     poseStatus: "Loading MediaPipe…",
     landmarks: 0,
+    visibleLandmarks: 0,
     fps: 0,
+    inferenceMs: 0,
     frameCount: 0,
+    resolution: "—",
+    cameraFrameRate: 0,
+    points: [] as PoseLandmark[],
   });
 
   // Internal refs (not state — avoid re-render churn)
@@ -194,11 +237,48 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
     ) => { landmarks: PoseLandmark[][] };
   } | null>(null);
   const poseStatusRef = useRef<string>("Loading MediaPipe…");
+  const poseReadyStatusRef = useRef<string | null>(null);
   const rafRef        = useRef<number>(0);
   const runningRef    = useRef(false);
   const lastTsRef     = useRef(0);
+  const lastVideoTimeRef = useRef(-1);
   const fpsCountRef   = useRef(0);
   const fpsTimerRef   = useRef(0);
+  const inferenceErrorRef = useRef<string | null>(null);
+  const updateAlignment = useCallback((next: { status: AlignStatus; message: string }) => {
+    const previous = alignmentRef.current;
+    if (previous.status === next.status && previous.message === next.message) return;
+    alignmentRef.current = next;
+    setAlignment(next);
+  }, []);
+
+  useEffect(() => {
+    if (cameraState !== "live") return;
+    const video = videoRef.current;
+    const stream = video?.srcObject instanceof MediaStream ? video.srcObject : null;
+    const track = stream?.getVideoTracks()[0];
+    if (!track) {
+      const message = "Camera is marked live, but no video track is available.";
+      cameraErrorCallbackRef.current?.(message);
+      poseStatusCallbackRef.current?.(false, message);
+      onCameraState("blocked");
+      return;
+    }
+
+    const actualFacingMode = track?.getSettings().facingMode;
+    if (actualFacingMode === "user" || actualFacingMode === "environment") {
+      setFacingMode(actualFacingMode);
+    }
+
+    const handleEnded = () => {
+      const message = "Camera stream ended. Re-enable the camera to continue.";
+      cameraErrorCallbackRef.current?.(message);
+      poseStatusCallbackRef.current?.(false, message);
+      onCameraState("blocked");
+    };
+    track.addEventListener("ended", handleEnded);
+    return () => track.removeEventListener("ended", handleEnded);
+  }, [cameraState, videoRef, onCameraState]);
 
   // ── Load MediaPipe once ────────────────────────────────────────────────────
   useEffect(() => {
@@ -210,42 +290,70 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
     async function load() {
       try {
         poseStatusRef.current = "Importing @mediapipe/tasks-vision…";
+        poseStatusCallbackRef.current?.(false, poseStatusRef.current);
 
         const { PoseLandmarker, FilesetResolver } =
           await import("@mediapipe/tasks-vision");
 
         if (!mounted) return;
         poseStatusRef.current = "Fetching WASM fileset…";
+        poseStatusCallbackRef.current?.(false, poseStatusRef.current);
 
         const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.0/wasm",
         );
 
         if (!mounted) return;
         poseStatusRef.current = "Loading pose model…";
+        poseStatusCallbackRef.current?.(false, poseStatusRef.current);
 
-        const landmarker = await PoseLandmarker.createFromOptions(vision, {
+        const options = {
           baseOptions: {
             modelAssetPath:
               "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-            delegate: "GPU",
           },
           runningMode: "VIDEO",
           numPoses: 1,
           minPoseDetectionConfidence: 0.45,
           minPosePresenceConfidence: 0.45,
           minTrackingConfidence: 0.45,
-        });
+        } as const;
+        let landmarker;
+        let delegateStatus = "CPU";
+        try {
+          landmarker = await PoseLandmarker.createFromOptions(vision, {
+            ...options,
+            baseOptions: { ...options.baseOptions, delegate: "CPU" },
+          });
+        } catch (cpuError) {
+          if (!mounted) return;
+          delegateStatus = "GPU fallback";
+          poseStatusRef.current = `CPU unavailable; retrying on GPU: ${cpuError instanceof Error ? cpuError.message : String(cpuError)}`;
+          poseStatusCallbackRef.current?.(false, poseStatusRef.current);
+          try {
+            landmarker = await PoseLandmarker.createFromOptions(vision, {
+              ...options,
+              baseOptions: { ...options.baseOptions, delegate: "GPU" },
+            });
+          } catch (gpuError) {
+            throw new Error(
+              `CPU initialization failed (${cpuError instanceof Error ? cpuError.message : String(cpuError)}); GPU fallback failed (${gpuError instanceof Error ? gpuError.message : String(gpuError)})`,
+            );
+          }
+        }
 
         if (!mounted) return;
         poseRef.current = landmarker as typeof poseRef.current;
-        poseStatusRef.current = "✅ Pose ready";
-        setDebugInfo((d) => ({ ...d, poseStatus: "✅ Pose ready" }));
+        poseStatusRef.current = `✅ Pose ready · ${delegateStatus}`;
+        poseReadyStatusRef.current = poseStatusRef.current;
+        setDebugInfo((d) => ({ ...d, poseStatus: poseStatusRef.current }));
+        poseStatusCallbackRef.current?.(true, poseStatusRef.current);
       } catch (err) {
         if (!mounted) return;
         const msg = `❌ MediaPipe error: ${err instanceof Error ? err.message : String(err)}`;
         poseStatusRef.current = msg;
         setDebugInfo((d) => ({ ...d, poseStatus: msg }));
+        poseStatusCallbackRef.current?.(false, msg);
       }
     }
 
@@ -262,32 +370,45 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
     const container = containerRef.current;
 
     if (!video || !canvas || !container) {
+      poseFrameCallbackRef.current?.(null, performance.now());
       rafRef.current = requestAnimationFrame(drawLoop);
       return;
     }
 
     if (video.readyState < 2 || video.paused) {
+      poseFrameCallbackRef.current?.(null, performance.now());
       rafRef.current = requestAnimationFrame(drawLoop);
       return;
     }
+
+    if (video.currentTime <= lastVideoTimeRef.current) {
+      rafRef.current = requestAnimationFrame(drawLoop);
+      return;
+    }
+    lastVideoTimeRef.current = video.currentTime;
 
     // ── Step 1: size canvas to its CSS display dimensions ──
     // This is the critical fix: canvas pixel space = displayed pixel space.
     const rect = canvas.getBoundingClientRect();
     const dw = Math.round(rect.width);
     const dh = Math.round(rect.height);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     if (dw === 0 || dh === 0) {
       rafRef.current = requestAnimationFrame(drawLoop);
       return;
     }
-    if (canvas.width !== dw || canvas.height !== dh) {
-      canvas.width  = dw;
-      canvas.height = dh;
+    if (
+      canvas.width !== Math.round(dw * pixelRatio) ||
+      canvas.height !== Math.round(dh * pixelRatio)
+    ) {
+      canvas.width = Math.round(dw * pixelRatio);
+      canvas.height = Math.round(dh * pixelRatio);
     }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) { rafRef.current = requestAnimationFrame(drawLoop); return; }
 
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     ctx.clearRect(0, 0, dw, dh);
 
     // ── Step 2: run pose detection ──
@@ -301,32 +422,46 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
 
     const pose = poseRef.current;
     let detectedCount = 0;
+    let visibleLandmarkCount = 0;
+    let inferenceMs = 0;
+    let detectedLandmarks: PoseLandmark[] | null = null;
 
     if (pose) {
       try {
+        const inferenceStartedAt = performance.now();
         const result = pose.detectForVideo(video, now);
+        inferenceMs = performance.now() - inferenceStartedAt;
+        if (inferenceErrorRef.current && poseReadyStatusRef.current) {
+          poseStatusRef.current = poseReadyStatusRef.current;
+          poseStatusCallbackRef.current?.(true, poseStatusRef.current);
+        }
+        inferenceErrorRef.current = null;
         if (result?.landmarks?.length > 0) {
           const lms = result.landmarks[0] as PoseLandmark[];
+          detectedLandmarks = lms;
           detectedCount = lms.filter((l) => (l.visibility ?? 0) > 0.1).length;
+          visibleLandmarkCount = lms.filter((l) => (l.visibility ?? 0) >= 0.5).length;
 
           // ── Step 3: map normalised coordinates → canvas display pixels ──
           // For object-fit:cover the video may be cropped. We correct for that.
-          const vAspect = video.videoWidth / video.videoHeight;
+          const videoWidth = video.videoWidth;
+          const videoHeight = video.videoHeight;
+          const vAspect = videoWidth / videoHeight;
           const cAspect = dw / dh;
 
           let scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0;
           if (vAspect > cAspect) {
             // Video wider than container → cropped left/right
-            scaleY  = dh / video.videoHeight;
+            scaleY  = dh / videoHeight;
             scaleX  = scaleY;
-            offsetX = (dw - video.videoWidth * scaleX) / 2;
+            offsetX = (dw - videoWidth * scaleX) / 2;
             offsetY = 0;
           } else {
             // Video taller than container → cropped top/bottom
-            scaleX  = dw / video.videoWidth;
+            scaleX  = dw / videoWidth;
             scaleY  = scaleX;
             offsetX = 0;
-            offsetY = (dh - video.videoHeight * scaleY) / 2;
+            offsetY = (dh - videoHeight * scaleY) / 2;
           }
 
           // Front camera: mirror x
@@ -334,21 +469,28 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
 
           function lx(nx: number) {
             const raw = mirror ? 1 - nx : nx;
-            return raw * video.videoWidth * scaleX + offsetX;
+            return raw * videoWidth * scaleX + offsetX;
           }
           function ly(ny: number) {
-            return ny * video.videoHeight * scaleY + offsetY;
+            return ny * videoHeight * scaleY + offsetY;
           }
 
           drawSkeleton(ctx, lms, lx, ly, dw);
-          setAlignment(computeAlignment(lms));
+          updateAlignment(computeAlignment(lms));
         } else {
-          setAlignment({ status: "red", message: "No person detected" });
+          updateAlignment({ status: "red", message: "No person detected" });
         }
       } catch (err) {
-        poseStatusRef.current = `⚠ detect error: ${err instanceof Error ? err.message : String(err)}`;
+        const message = `Pose detection failed: ${err instanceof Error ? err.message : String(err)}`;
+        poseStatusRef.current = message;
+        if (inferenceErrorRef.current !== message) {
+          inferenceErrorRef.current = message;
+          poseStatusCallbackRef.current?.(false, message);
+        }
+        updateAlignment({ status: "red", message: "Pose inference failed" });
       }
     }
+    poseFrameCallbackRef.current?.(detectedLandmarks, now);
 
     // ── FPS counter ──
     fpsCountRef.current += 1;
@@ -360,18 +502,28 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
       setDebugInfo({
         poseStatus: poseStatusRef.current,
         landmarks:  detectedCount,
+        visibleLandmarks: visibleLandmarkCount,
         fps,
+        inferenceMs: Math.round(inferenceMs * 10) / 10,
         frameCount: Math.round(now / 1000),
+        resolution: `${video.videoWidth}×${video.videoHeight}`,
+        cameraFrameRate: Math.round(
+          (video.srcObject instanceof MediaStream
+            ? video.srcObject.getVideoTracks()[0]?.getSettings().frameRate
+            : 0) ?? 0,
+        ),
+        points: detectedLandmarks ? [...detectedLandmarks] : [],
       });
     }
 
     rafRef.current = requestAnimationFrame(drawLoop);
-  }, [videoRef, facingMode]);
+  }, [videoRef, facingMode, updateAlignment]);
 
   // ── Start/stop loop when camera goes live ──────────────────────────────────
   useEffect(() => {
     if (cameraState === "live") {
       runningRef.current = true;
+      lastVideoTimeRef.current = -1;
       fpsTimerRef.current = performance.now();
       fpsCountRef.current = 0;
       rafRef.current = requestAnimationFrame(drawLoop);
@@ -380,17 +532,18 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
       cancelAnimationFrame(rafRef.current);
       // Clear canvas
       const canvas = canvasRef.current;
+      lastVideoTimeRef.current = -1;
       if (canvas) {
         const ctx = canvas.getContext("2d");
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
       }
-      setAlignment({ status: "yellow", message: "Enable camera to begin" });
+      updateAlignment({ status: "yellow", message: "Enable camera to begin" });
     }
     return () => {
       runningRef.current = false;
       cancelAnimationFrame(rafRef.current);
     };
-  }, [cameraState, drawLoop]);
+  }, [cameraState, drawLoop, updateAlignment]);
 
   // ── Camera switch ──────────────────────────────────────────────────────────
   async function switchCamera() {
@@ -405,7 +558,12 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: next } },
+        video: {
+          facingMode: { ideal: next },
+          width: { ideal: 480 },
+          height: { ideal: 360 },
+          frameRate: { ideal: 30, max: 30 },
+        },
         audio: false,
       });
       if (video) {
@@ -414,8 +572,13 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
       }
       setFacingMode(next);
       onCameraState("live");
-    } catch {
+    } catch (cameraError) {
       onCameraState("blocked");
+      cameraErrorCallbackRef.current?.(
+        cameraError instanceof Error
+          ? `Camera switch failed: ${cameraError.message}`
+          : "Camera switch failed. Check browser permission and device availability.",
+      );
     }
   }
 
@@ -459,6 +622,36 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
         }}
       />
 
+      {guideLineFraction != null ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: `${guideLineFraction * 100}%`,
+            left: 0,
+            right: 0,
+            borderTop: "2px dashed #00e676",
+            pointerEvents: "none",
+            zIndex: 3,
+          }}
+        >
+          <span
+            style={{
+              position: "absolute",
+              left: 8,
+              top: 4,
+              padding: "2px 6px",
+              borderRadius: 4,
+              background: "rgba(0, 0, 0, 0.75)",
+              color: "#00e676",
+              fontSize: 12,
+            }}
+          >
+            Feet baseline
+          </span>
+        </div>
+      ) : null}
+
       {/* Faint silhouette guide */}
       <SilhouetteGuide />
 
@@ -483,7 +676,7 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
       )}
 
       {/* Debug panel – top-left, always visible when camera is live */}
-      {cameraState === "live" && (
+      {allowCameraSwitch && cameraState === "live" && (
         <div
           style={{
             position: "absolute", top: 8, left: 8, zIndex: 6,
@@ -496,10 +689,67 @@ export function CameraView({ videoRef, cameraState, onCameraState }: CameraViewP
           }}
         >
           <div>{debugInfo.poseStatus}</div>
-          <div>Landmarks: {debugInfo.landmarks}</div>
-          <div>FPS: {debugInfo.fps}</div>
+          <div>Landmarks: {debugInfo.visibleLandmarks}/33 · {debugInfo.fps} FPS</div>
+          <div>{debugInfo.resolution} · {debugInfo.inferenceMs} ms inference</div>
         </div>
       )}
+
+      {cameraState === "live" && process.env.NODE_ENV !== "production" ? (
+        <>
+          <button
+            type="button"
+            aria-expanded={debugOpen}
+            onClick={() => setDebugOpen((open) => !open)}
+            style={{
+              position: "absolute", top: 52, left: 8, zIndex: 7,
+              border: "1px solid rgba(255,255,255,0.3)",
+              borderRadius: 8, padding: "4px 8px",
+              background: "rgba(0,0,0,0.7)", color: "#fff",
+              fontSize: 10, fontFamily: "monospace",
+            }}
+          >
+            {debugOpen ? "Hide pose debug" : "Pose debug"}
+          </button>
+          {debugOpen ? (
+            <div
+              role="region"
+              aria-label="Developer pose debug"
+              style={{
+                position: "absolute", top: 84, left: 8, zIndex: 7,
+                width: "min(360px, calc(100% - 16px))", maxHeight: "55%",
+                overflow: "auto", padding: 10, borderRadius: 8,
+                background: "rgba(0,0,0,0.85)", color: "#e6f4e6",
+                fontSize: 10, lineHeight: 1.5, fontFamily: "monospace",
+              }}
+            >
+              <div>Model: {debugInfo.poseStatus}</div>
+              <div>Frame: {debugInfo.frameCount}s · {debugInfo.fps} FPS · {debugInfo.inferenceMs} ms inference</div>
+              <div>Video: {debugInfo.resolution} · camera {debugInfo.cameraFrameRate} FPS</div>
+              <div>Visible landmarks (visibility ≥ 0.5): {debugInfo.visibleLandmarks}/33 · detected: {debugInfo.landmarks}/33</div>
+              {poseDebugState ? (
+                <>
+                  <div>Movement state: {poseDebugState.movementState}</div>
+                  <div>Valid reps: {poseDebugState.validReps} · Invalid reps: {poseDebugState.invalidReps}</div>
+                  <div>Last event: {poseDebugState.lastEvent}</div>
+                </>
+              ) : null}
+              <div>Joint angles (image plane): elbow {formatAngle(jointAngle(debugInfo.points, 11, 13, 15))}° · hip {formatAngle(jointAngle(debugInfo.points, 11, 23, 25))}° · knee {formatAngle(jointAngle(debugInfo.points, 23, 25, 27))}°</div>
+              <div style={{ marginTop: 6, fontWeight: 700 }}>MediaPipe normalized landmarks (x, y, z, visibility)</div>
+              {LANDMARK_NAMES.map((name, index) => {
+                const point = debugInfo.points[index];
+                return (
+                  <div key={name}>
+                    {index} {name}:{" "}
+                    {point
+                      ? `${point.x.toFixed(3)}, ${point.y.toFixed(3)}, ${point.z.toFixed(3)}, ${(point.visibility ?? 0).toFixed(2)}`
+                      : "missing"}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </>
+      ) : null}
 
       {/* Alignment indicator */}
       {cameraState === "live" && (
@@ -578,8 +828,8 @@ function drawSkeleton(
     const la = landmarks[a];
     const lb = landmarks[b];
     if (!la || !lb) continue;
-    const visA = la.visibility ?? 1;
-    const visB = lb.visibility ?? 1;
+    const visA = la.visibility ?? 0;
+    const visB = lb.visibility ?? 0;
     if (visA < VIS || visB < VIS) continue;
 
     const alpha = Math.min(visA, visB);
@@ -597,13 +847,19 @@ function drawSkeleton(
   for (const idx of DOT_INDICES) {
     const lm = landmarks[idx];
     if (!lm) continue;
-    const vis = lm.visibility ?? 1;
-    if (vis < VIS) continue;
+    const vis = lm.visibility ?? 0;
+    if (![lm.x, lm.y].every(Number.isFinite)) continue;
 
     ctx.beginPath();
     ctx.arc(lx(lm.x), ly(lm.y), dotR, 0, Math.PI * 2);
-    ctx.fillStyle   = `rgba(74,222,128,${(vis * 0.95).toFixed(2)})`;
-    ctx.fill();
+    if (vis >= 0.5) {
+      ctx.fillStyle = `rgba(74,222,128,${(vis * 0.95).toFixed(2)})`;
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = vis >= VIS ? "#fbbf24" : "#f87171";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
 
     // Dark outline for contrast
     ctx.beginPath();
@@ -612,4 +868,28 @@ function drawSkeleton(
     ctx.lineWidth   = 1.5;
     ctx.stroke();
   }
+}
+
+function jointAngle(
+  landmarks: PoseLandmark[],
+  first: number,
+  vertex: number,
+  last: number,
+): number | null {
+  const a = landmarks[first];
+  const b = landmarks[vertex];
+  const c = landmarks[last];
+  if (!a || !b || !c) return null;
+  const ax = a.x - b.x;
+  const ay = a.y - b.y;
+  const cx = c.x - b.x;
+  const cy = c.y - b.y;
+  const denominator = Math.hypot(ax, ay) * Math.hypot(cx, cy);
+  if (!denominator) return null;
+  const cosine = Math.max(-1, Math.min(1, (ax * cx + ay * cy) / denominator));
+  return (Math.acos(cosine) * 180) / Math.PI;
+}
+
+function formatAngle(value: number | null): string {
+  return value == null ? "n/a" : value.toFixed(1);
 }

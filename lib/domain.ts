@@ -1,7 +1,65 @@
-import type { AgeGroup, Attempt, Protocol, Sex, TestCode } from "./types";
+import type { AgeGroup, Attempt, HeightCalibration, Method, Protocol, Sex, TestCode } from "./types";
 
 export const CONFIDENCE_THRESHOLD = 60;
-export const MODEL_VERSION = "prototype-rules-0";
+export const MODEL_VERSION = "demo-only";
+export const HEIGHT_CALIBRATION_STORAGE_KEY = "athletevision.height_calibration";
+
+export function isValidHeightCalibration(value: unknown): value is HeightCalibration {
+  if (!value || typeof value !== "object") return false;
+  const calibration = value as Partial<HeightCalibration>;
+  const calibratedAt = calibration.calibratedAt;
+  return (
+    typeof calibration.referenceHeightCm === "number" &&
+    Number.isFinite(calibration.referenceHeightCm) &&
+    calibration.referenceHeightCm >= 50 &&
+    calibration.referenceHeightCm <= 250 &&
+    typeof calibration.referencePixelHeight === "number" &&
+    Number.isFinite(calibration.referencePixelHeight) &&
+    calibration.referencePixelHeight > 50 &&
+    typeof calibration.referenceImageWidth === "number" &&
+    Number.isFinite(calibration.referenceImageWidth) &&
+    calibration.referenceImageWidth > 0 &&
+    typeof calibration.referenceImageHeight === "number" &&
+    Number.isFinite(calibration.referenceImageHeight) &&
+    calibration.referenceImageHeight > 0 &&
+    typeof calibration.feetLineFrac === "number" &&
+    Number.isFinite(calibration.feetLineFrac) &&
+    calibration.feetLineFrac > 0.5 &&
+    calibration.feetLineFrac < 1 &&
+    typeof calibratedAt === "string" &&
+    calibratedAt !== "prototype-default" &&
+    !Number.isNaN(Date.parse(calibratedAt))
+  );
+}
+
+export function getHeightCalibration(): HeightCalibration | null {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be loaded in a browser.");
+  }
+  const raw = window.localStorage.getItem(HEIGHT_CALIBRATION_STORAGE_KEY);
+  if (!raw) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Saved height calibration is unreadable. Recalibrate before measuring.");
+  }
+  if (!isValidHeightCalibration(parsed)) {
+    throw new Error("Saved height calibration is invalid. Recalibrate before measuring.");
+  }
+  return parsed;
+}
+
+export function saveHeightCalibration(calibration: HeightCalibration): void {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be saved in a browser.");
+  }
+  if (!isValidHeightCalibration(calibration)) {
+    throw new Error("The height calibration values are invalid.");
+  }
+  window.localStorage.setItem(HEIGHT_CALIBRATION_STORAGE_KEY, JSON.stringify(calibration));
+}
 
 export const PROTOCOLS: Protocol[] = [
   {
@@ -10,7 +68,7 @@ export const PROTOCOLS: Protocol[] = [
     measures: "Stature, barefoot, feet to vertex",
     unit: "cm",
     precision: 0,
-    min: 0,
+    min: 30,
     attempts: 1,
     higherIsBetter: true,
     phase: "mvp",
@@ -31,7 +89,7 @@ export const PROTOCOLS: Protocol[] = [
     measures: "Body mass",
     unit: "kg",
     precision: 1,
-    min: 0,
+    min: 1,
     attempts: 1,
     higherIsBetter: true,
     phase: "mvp",
@@ -52,26 +110,28 @@ export const PROTOCOLS: Protocol[] = [
     measures: "Hip and trunk flexibility",
     unit: "cm",
     precision: 0,
-    min: -20,
+    min: 0,
     attempts: 3,
     higherIsBetter: true,
     phase: "mvp",
-    capture: "ai",
-    objective: "Measure the furthest steady reach with the knees locked.",
-    equipment: ["Sit-and-reach box", "Shoes removed"],
+    capture: "manual",
+    objective: "Record the furthest valid reach from the 23 cm heel-line mark.",
+    equipment: ["Measuring tape marked 0–53 cm", "Mat", "Shoes removed"],
     procedure: [
-      "Athlete sits with legs straight and feet against the box.",
-      "Palms down, hands together, reach forward and hold for 1 to 2 seconds.",
-      "Three trials. The best valid reach counts.",
+      "Place the 23 cm mark on the measuring tape at the heel line.",
+      "Sit with heels about 30 cm apart, knees flat, and toes pointing upward.",
+      "Keep palms down and fingertips aligned; reach forward and hold the furthest point for 2 seconds.",
+      "Record the tape reading directly; do not subtract 23 cm. Three attempts; the highest valid reading counts.",
     ],
     valid: [
       "Shoes off",
       "Knees locked flat",
-      "Palms down and hands together",
-      "Hold of 1 to 2 seconds at the furthest reach",
+      "Heels about 30 cm apart and toes pointing upward",
+      "Palms down and fingertips aligned",
+      "Two-second hold at the furthest reach",
     ],
-    invalid: ["Knees bent", "Jerky or bouncing reach", "No hold at the furthest reach"],
-    framing: "Side view. Box scale, knees, and hands all in frame.",
+    invalid: ["Knees bent", "Jerky or bouncing reach", "No two-second hold"],
+    framing: "No camera measurement. Enter the tape reading without subtracting 23 cm.",
   },
   {
     code: "vertical-jump",
@@ -105,7 +165,7 @@ export const PROTOCOLS: Protocol[] = [
     attempts: 3,
     higherIsBetter: true,
     phase: "mvp",
-    capture: "ai",
+    capture: "manual",
     objective: "Measure the horizontal jump from the take-off line to the nearer heel.",
     equipment: ["Take-off line", "Tape or marked landing area"],
     procedure: [
@@ -115,7 +175,7 @@ export const PROTOCOLS: Protocol[] = [
     ],
     valid: ["Feet behind the line", "Two-foot take-off", "Two-foot landing"],
     invalid: ["Stepped over the line", "One-foot take-off", "Fell backward"],
-    framing: "Side view. Take-off line and landing tape both in frame.",
+    framing: "No camera measurement. Measure from the take-off line to the back of the nearer heel.",
   },
   {
     code: "medicine-ball",
@@ -124,7 +184,7 @@ export const PROTOCOLS: Protocol[] = [
     unit: "m",
     precision: 2,
     min: 0,
-    attempts: 2,
+    attempts: 3,
     higherIsBetter: true,
     phase: "later",
     capture: "manual",
@@ -133,7 +193,7 @@ export const PROTOCOLS: Protocol[] = [
     procedure: [
       "Athlete throws the ball backward overhead.",
       "Measure to the first point the ball touches the ground.",
-      "Two attempts. A fault may allow one extra trial in the full protocol.",
+      "Three attempts. Record the distance to the first ground contact.",
     ],
     valid: ["Clean release and a visible first landing"],
     invalid: ["Fault or interrupted throw"],
@@ -144,22 +204,22 @@ export const PROTOCOLS: Protocol[] = [
     name: "30 m standing start",
     measures: "First movement to the torso crossing the finish",
     unit: "s",
-    precision: 1,
+    precision: 2,
     min: 0,
     attempts: 2,
     higherIsBetter: false,
     phase: "mvp",
-    capture: "ai",
+    capture: "manual",
     objective: "Time the sprint from the first movement to the torso at the finish.",
     equipment: ["Start line", "Finish line 30 m away"],
     procedure: [
       "One runner, standing start behind the line.",
-      "Time starts at the first movement and stops when the torso crosses the finish.",
-      "Two trials. The faster valid time counts.",
+      "Use an official timing method: start at first movement and stop when the torso crosses the finish.",
+      "Record to 0.01 seconds. Two attempts; the faster valid time counts.",
     ],
     valid: ["One runner", "Standing start behind the line", "Full 30 m in view"],
     invalid: ["Moved before the start", "Runner left the frame", "A second runner in the lane"],
-    framing: "The full 30 m, from start line to finish, stays in view.",
+    framing: "No automatic timing is available. Enter the time measured by the assessor.",
   },
   {
     code: "shuttle",
@@ -168,20 +228,20 @@ export const PROTOCOLS: Protocol[] = [
     unit: "s",
     precision: 1,
     min: 0,
-    attempts: 2,
+    attempts: 1,
     higherIsBetter: false,
     phase: "later",
-    capture: "manual",
+    capture: "ai",
     objective: "Time four 10 m legs with a hand touch on each line.",
     equipment: ["Two lines, 10 m apart"],
     procedure: [
-      "Two athletes may run together in the full protocol.",
+      "One attempt: complete four 10 m legs.",
       "Each line is touched by the hand.",
-      "Two trials. The faster valid time counts.",
+      "An attempt without all required line touches cannot be scored.",
     ],
     valid: ["Hand touch on each line", "Four complete legs"],
     invalid: ["Missed line touch", "Wrong athlete timed"],
-    framing: "Two-athlete tracking comes later. Enter each time by hand for now.",
+    framing: "Both 10 m lines and each hand touch must be visible. Manual entry is not enabled.",
   },
   {
     code: "sit-ups",
@@ -199,7 +259,7 @@ export const PROTOCOLS: Protocol[] = [
     procedure: [
       "Knees under 90 degrees, heels within 12 inches of the buttocks.",
       "Fingers clasped behind the neck. Elbows touch the knees, then return to the floor.",
-      "One trial. The window is 30 seconds under 12, and 45 seconds at 12 and over.",
+      "One trial of exactly 45 seconds.",
     ],
     valid: [
       "Knees under 90 degrees",
@@ -208,7 +268,8 @@ export const PROTOCOLS: Protocol[] = [
       "Elbows return to the floor each rep",
     ],
     invalid: ["Hands unclasped", "Pushing off with the elbows", "Rep did not return to the floor"],
-    framing: "Side view. Knees, elbows, and shoulders stay visible for the whole window.",
+    framing:
+      "Side view. Keep the shoulders, elbows, wrists, hips, knees, and ankles visible for the full 45-second attempt.",
   },
   {
     code: "endurance",
@@ -269,7 +330,7 @@ export function resolveVariant(code: TestCode, dob: string, sex: Sex, today = ne
   const group = ageGroup(dob, today);
   const groupName = ageGroupLabel(group);
   if (code === "sit-ups") {
-    const seconds = group === "U-12" ? 30 : 45;
+    const seconds = 45;
     return {
       group,
       label: `${seconds} second window`,
@@ -319,6 +380,7 @@ export function pickBest(attempts: Attempt[], higherIsBetter: boolean): Attempt 
 }
 
 export function formatMeasurement(value: number, protocol: Protocol): string {
+  if (protocol.code === "height") return String(value);
   if (protocol.code === "endurance") {
     const minutes = Math.floor(value / 60);
     const seconds = value - minutes * 60;
@@ -351,6 +413,12 @@ export function formatWhen(iso: string): string {
 export function parseMeasurement(raw: string, protocol: Protocol): number | null {
   const value = Number(raw);
   if (!Number.isFinite(value)) return null;
+  if (protocol.code === "height") {
+    return value >= 30 && value <= 300 ? value : null;
+  }
+  if (protocol.code === "sit-ups") {
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  }
   if (value < protocol.min || value > 100000) return null;
   const factor = 10 ** protocol.precision;
   return Math.round(value * factor) / factor;
@@ -376,4 +444,10 @@ export function statusLabel(validity: Attempt["validity"]): string {
   if (validity === "recapture") return "Recapture required";
   if (validity === "invalid") return "Invalid";
   return "Valid";
+}
+
+export function methodLabel(method: Method): string {
+  if (method === "ai") return "AI";
+  if (method === "demo") return "Demo sample";
+  return "Manual";
 }
