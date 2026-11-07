@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect } from "react";
 import { Logo } from "@/components/Icons";
+import { LocalVideoButton } from "@/components/LocalVideo";
 import { Screen } from "@/components/Screen";
 import {
   ageGroupLabel,
@@ -178,6 +179,10 @@ function Report({ assessmentId }: { assessmentId: string }) {
                   {attempt.invalidReason || attempt.feedback}
                 </p>
               ) : null}
+              {(() => {
+                const media = db.media.find((item) => item.attemptId === attempt.id);
+                return media ? <LocalVideoButton mediaId={media.id} /> : null;
+              })()}
             </article>
           ))}
         </div>

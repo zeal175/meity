@@ -172,6 +172,12 @@ capped = saveAttempt(capped, {
 assert(attemptsFor(capped, "asm_cap").length === 1, "Sit-ups keep a single trial");
 assert(capped.media.length === 1, "Extra sit-up did not store media");
 assert(capped.media[0]?.cloudPath === null, "Cap media stays local");
+assert(
+  capped.media[0]?.localRef.includes("athletevision.media") ||
+    capped.media[0]?.localRef.startsWith("idb://") ||
+    capped.media[0]?.localRef.startsWith("local://"),
+  "Media keeps an on-device local reference",
+);
 
 const heightAthlete = createAthlete(emptyDb(), {
   id: "ath_height",

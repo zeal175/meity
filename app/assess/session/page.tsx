@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { CameraView } from "@/components/CameraView";
+import { LocalVideoButton } from "@/components/LocalVideo";
 import { Recorder } from "@/components/Recorder";
 import { Screen } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
@@ -24,6 +25,7 @@ import {
 } from "@/lib/domain";
 import { calibrateFromCanvas, estimateHeightFromCanvas } from "@/lib/heightEstimation";
 import { draftFromLive, recordMode, recordWindowMs } from "@/lib/measure";
+import { localVideoRef, putLocalVideo } from "@/lib/mediaStore";
 import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/select";
 import { useStore } from "@/lib/store";
 import type { Draft, HeightCalibration, Protocol } from "@/lib/types";
@@ -93,6 +95,8 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const [heightCamera, setHeightCamera] = useState<"off" | "live" | "blocked">("off");
   const [heightQuality, setHeightQuality] = useState<number | null>(null);
   const [heightAnnotatedImage, setHeightAnnotatedImage] = useState<string | null>(null);
+  const [pendingVideo, setPendingVideo] = useState<Blob | null>(null);
+  const [saving, setSaving] = useState(false);
   const booted = useRef(false);
   const heightVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -245,8 +249,8 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     }
   }
 
-  function save(next: Draft) {
-    if (!db?.session || !athlete) return;
+  async function save(next: Draft) {
+    if (!db?.session || !athlete || saving) return;
     let value = next.value;
     if (next.method === "manual") {
       const parsed = parseMeasurement(manualValue, protocol);
@@ -269,33 +273,55 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       return;
     }
     const newId = assessmentId ?? crypto.randomUUID();
-    commit((current) =>
-      saveAttempt(current, {
-        id: crypto.randomUUID(),
-        assessmentId,
-        newAssessmentId: newId,
-        athleteId: athlete.id,
-        assessorName: current.session?.name || "Coach",
-        testCode: protocol.code,
-        variantLabel: variant.label,
-        deviceInfo: deviceLabel(),
-        value,
-        confidence: next.confidence,
-        validity: next.validity,
-        method: next.method,
-        invalidReason: next.invalidReason,
-        feedback: next.feedback,
-        durationMs: next.durationMs,
-        modelVersion: next.modelVersion,
-        mediaId: next.method === "ai" ? crypto.randomUUID() : null,
-      }),
-    );
-    setAssessmentId(newId);
-    setDraft(null);
-    setManualValue("");
-    setStep("brief");
-    setError("");
-    setNotice("Attempt saved on this device.");
+    const attemptId = crypto.randomUUID();
+    const mediaId = pendingVideo ? crypto.randomUUID() : null;
+    setSaving(true);
+    try {
+      if (pendingVideo && mediaId) {
+        await putLocalVideo(mediaId, pendingVideo);
+      }
+      commit((current) =>
+        saveAttempt(current, {
+          id: attemptId,
+          assessmentId,
+          newAssessmentId: newId,
+          athleteId: athlete.id,
+          assessorName: current.session?.name || "Coach",
+          testCode: protocol.code,
+          variantLabel: variant.label,
+          deviceInfo: deviceLabel(),
+          value,
+          confidence: next.confidence,
+          validity: next.validity,
+          method: next.method,
+          invalidReason: next.invalidReason,
+          feedback: next.feedback,
+          durationMs: next.durationMs,
+          modelVersion: next.modelVersion,
+          mediaId,
+          localRef: mediaId ? localVideoRef(mediaId) : null,
+        }),
+      );
+      setAssessmentId(newId);
+      setDraft(null);
+      setPendingVideo(null);
+      setManualValue("");
+      setStep("brief");
+      setError("");
+      setNotice(
+        mediaId
+          ? "Attempt and video saved on this phone. Nothing was uploaded."
+          : "Attempt saved on this device.",
+      );
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? `Could not save the local video: ${saveError.message}`
+          : "Could not save the local video on this phone.",
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -390,7 +416,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
             cameraState={heightCamera}
             onCameraState={setHeightCamera}
             onCameraError={setError}
-            allowCameraSwitch={false}
+            allowCameraSwitch
             guideLineFraction={heightCalibration?.feetLineFrac ?? 0.92}
           />
           {!heightCalibration ? (
@@ -507,6 +533,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           allowManual={allowsManualEntry(protocol.code)}
           onClose={() => setStep("checks")}
           onManual={() => {
+            setPendingVideo(null);
             setDraft({
               value: null,
               confidence: null,
@@ -522,6 +549,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
             setStep("review");
           }}
           onDone={(live) => {
+            setPendingVideo(live.videoBlob ?? null);
             setDraft(draftFromLive(live));
             setManualValue("");
             setError("");
@@ -536,16 +564,20 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           draft={draft}
           heightAnnotatedImage={draft.method === "ai" ? heightAnnotatedImage : null}
           heightQuality={draft.method === "ai" ? heightQuality : null}
+          hasLocalVideo={pendingVideo != null && pendingVideo.size > 0}
+          localVideoBytes={pendingVideo?.size ?? 0}
           manualValue={manualValue}
           onManual={setManualValue}
           onRetake={() => {
             setDraft(null);
+            setPendingVideo(null);
             setError("");
             setStep(draft.method === "ai" && protocol.code === "height" ? "height-capture" : filmed ? "capture" : protocol.code === "height" ? "height-method" : "brief");
           }}
           onManualInstead={
             allowsManualEntry(protocol.code)
               ? () => {
+                  setPendingVideo(null);
                   setDraft({
                     value: null,
                     confidence: null,
@@ -561,7 +593,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
                 }
               : undefined
           }
-          onSave={save}
+          onSave={(next) => {
+            void save(next);
+          }}
+          saving={saving}
           error={error}
         />
       ) : null}
@@ -569,7 +604,16 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       {attempts.length > 0 ? (
         <section className="block">
           <h2>This session</h2>
-          <AttemptTable protocol={protocol} attempts={attempts} bestId={best?.id ?? null} />
+          <AttemptTable
+            protocol={protocol}
+            attempts={attempts}
+            bestId={best?.id ?? null}
+            mediaByAttempt={Object.fromEntries(
+              (db?.media ?? [])
+                .filter((item) => attempts.some((attempt) => attempt.id === item.attemptId))
+                .map((item) => [item.attemptId, item.id]),
+            )}
+          />
           {full && assessmentId ? (
             <div className="actions" style={{ marginTop: 20 }}>
               <Link className="btn btn-primary" href={`/report?id=${encodeURIComponent(assessmentId)}`}>
@@ -658,22 +702,28 @@ function Review({
   draft,
   heightAnnotatedImage,
   heightQuality,
+  hasLocalVideo,
+  localVideoBytes,
   manualValue,
   onManual,
   onRetake,
   onManualInstead,
   onSave,
+  saving,
   error,
 }: {
   protocol: Protocol;
   draft: Draft;
   heightAnnotatedImage: string | null;
   heightQuality: number | null;
+  hasLocalVideo: boolean;
+  localVideoBytes: number;
   manualValue: string;
   onManual: (value: string) => void;
   onRetake: () => void;
   onManualInstead?: () => void;
   onSave: (draft: Draft) => void;
+  saving: boolean;
   error: string;
 }) {
   const [rejecting, setRejecting] = useState(false);
@@ -757,6 +807,16 @@ function Review({
         </p>
       ) : null}
       {draft.invalidReason && !rejecting ? <p className="note">{draft.invalidReason}</p> : null}
+      {hasLocalVideo ? (
+        <p className="note" style={{ marginTop: 18 }}>
+          Local video ready ({Math.max(1, Math.round(localVideoBytes / 1024))} KB). Saving keeps the clip on this
+          phone only — it is not uploaded.
+        </p>
+      ) : draft.durationMs != null && draft.durationMs > 0 ? (
+        <p className="note" style={{ marginTop: 18 }}>
+          No local video clip was captured for this take (device or browser limit). The score can still be saved.
+        </p>
+      ) : null}
       {rejecting ? (
         <label className="field" style={{ maxWidth: 420 }}>
           <span className="field-label">Foul</span>
@@ -783,20 +843,25 @@ function Review({
       {error ? <p className="error">{error}</p> : null}
       <div className="actions" style={{ marginTop: 22 }}>
         {recapture ? null : (
-          <button className="btn btn-primary" type="button" onClick={commitDraft}>
-            {rejecting ? "Save invalid attempt" : "Save attempt"}
+          <button className="btn btn-primary" type="button" disabled={saving} onClick={commitDraft}>
+            {saving ? "Saving…" : rejecting ? "Save invalid attempt" : "Save attempt"}
           </button>
         )}
-        <button className="btn btn-ghost" type="button" onClick={onRetake}>
+        <button className="btn btn-ghost" type="button" disabled={saving} onClick={onRetake}>
           Retake
         </button>
         {!manual && onManualInstead ? (
-          <button className="btn btn-ghost" type="button" onClick={onManualInstead}>
+          <button className="btn btn-ghost" type="button" disabled={saving} onClick={onManualInstead}>
             Enter manually
           </button>
         ) : null}
         {!manual && !recapture && protocol.invalid.length > 0 ? (
-          <button className="btn btn-ghost" type="button" onClick={() => setRejecting((value) => !value)}>
+          <button
+            className="btn btn-ghost"
+            type="button"
+            disabled={saving}
+            onClick={() => setRejecting((value) => !value)}
+          >
             {rejecting ? "Keep the measured result" : "Reject this attempt"}
           </button>
         ) : null}
@@ -809,10 +874,12 @@ function AttemptTable({
   protocol,
   attempts,
   bestId,
+  mediaByAttempt,
 }: {
   protocol: Protocol;
   attempts: { id: string; index: number; value: number | null; confidence: number | null; validity: Draft["validity"]; method: Draft["method"]; invalidReason: string | null }[];
   bestId: string | null;
+  mediaByAttempt: Record<string, string>;
 }) {
   return (
     <div className="stack" style={{ marginTop: 8 }}>
@@ -829,7 +896,9 @@ function AttemptTable({
             {statusLabel(attempt.validity)} · {attempt.method === "ai" ? "AI" : "Manual"}
             {attempt.confidence != null ? ` · ${attempt.confidence}` : ""}
             {attempt.invalidReason ? ` · ${attempt.invalidReason}` : ""}
+            {mediaByAttempt[attempt.id] ? " · local video" : ""}
           </p>
+          {mediaByAttempt[attempt.id] ? <LocalVideoButton mediaId={mediaByAttempt[attempt.id]!} /> : null}
         </article>
       ))}
     </div>

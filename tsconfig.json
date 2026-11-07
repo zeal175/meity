@@ -36,6 +36,9 @@
   ],
   "exclude": [
     "node_modules",
-    "zeal175-meity"
+    "zeal175-meity",
+    "scripts",
+    "android",
+    "ios"
   ]
 }

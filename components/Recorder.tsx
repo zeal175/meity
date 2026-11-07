@@ -32,6 +32,7 @@ import {
   type ScaleMark,
   type SprintState,
 } from "@/lib/measure";
+import { pickRecorderMimeType } from "@/lib/mediaStore";
 import { createPoseTracker, type PoseTracker } from "@/lib/pose";
 
 type FilmedMode = Exclude<RecordMode, "none">;
@@ -74,9 +75,12 @@ export function Recorder({
   const lastShoulderRef = useRef<number | null>(null);
   const lastAngleRef = useRef<number | null>(null);
   const smoothedPointsRef = useRef<Point[] | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const videoChunksRef = useRef<Blob[]>([]);
   const onDoneRef = useRef(onDone);
   const finishRef = useRef<(ms?: number) => void>(() => {});
   const [camera, setCamera] = useState<"opening" | "live" | "blocked">("opening");
+  const [videoNote, setVideoNote] = useState("");
   const needsPose = mode === "reps" || mode === "reach" || mode === "clock";
   const [model, setModel] = useState<"idle" | "loading" | "ready" | "failed">(
     needsPose ? "loading" : "idle",
@@ -96,6 +100,8 @@ export function Recorder({
   const [poseFps, setPoseFps] = useState(0);
   const [tooSlow, setTooSlow] = useState(false);
   const [posePoints, setPosePoints] = useState<Point[]>([]);
+  const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
+  const [switching, setSwitching] = useState(false);
   const sitUpFrameReady =
     mode !== "reps" ||
     [11, 12, 23, 24, 25, 26].every((index) => {
@@ -128,14 +134,19 @@ export function Recorder({
     const video = videoRef.current;
     let stream: MediaStream | null = null;
     let cancelled = false;
-    const constraints = cameraConstraints(profileRef.current);
+    setCamera("opening");
+    const constraints = cameraConstraints(profileRef.current, facingMode);
 
     navigator.mediaDevices
       .getUserMedia(constraints)
       .catch(() =>
         navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 } },
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
         }),
       )
       .then(async (next) => {
@@ -162,7 +173,7 @@ export function Recorder({
       stream?.getTracks().forEach((track) => track.stop());
       if (video) video.srcObject = null;
     };
-  }, [mounted]);
+  }, [mounted, facingMode]);
 
   useEffect(() => {
     if (!needsPose) return;
@@ -287,6 +298,7 @@ export function Recorder({
           const next = stepReachHold(reachState.current, cm, kneesStraight(points), now);
           reachState.current = next;
           if (next.accepted && next.bestCm != null) setReachValue(Math.round(next.bestCm));
+          else if (!next.accepted) setReachValue(null);
         }
       } else if (mode === "clock") {
         const x = shoulderX(points);
@@ -328,7 +340,8 @@ export function Recorder({
       ? Math.max(0, Math.round(sprint.finishedAt! - sprint.startedAt!))
       : Math.max(0, Math.round(ms));
     const hold = reachState.current;
-    onDoneRef.current({
+    const reachLocked = hold.accepted && hold.bestCm != null;
+    const payload = {
       mode,
       elapsedMs,
       reps: repState.current.count,
@@ -337,17 +350,41 @@ export function Recorder({
       modelReady: trackerRef.current != null,
       windowMs: limitMs,
       reachCm: hold.bestCm,
-      heldMs: hold.accepted
+      heldMs: reachLocked
         ? 2000
         : hold.holdCm == null || hold.holdStartedAt === 0
           ? 0
           : Math.max(0, performance.now() - hold.holdStartedAt),
       scaleReady: marksRef.current.length >= 2,
-      kneesStraight: !hold.kneesBent,
+      // A locked 2 s hold already proved knees were straight; don't fail the
+      // result on a pose flicker after the hold completed.
+      kneesStraight: reachLocked ? true : !hold.kneesBent,
       finishMarked: finishXRef.current != null,
       movementStarted,
       handTimed: mode === "clock" && (!finishedByLine || !movementStarted),
-    });
+    };
+
+    const recorder = mediaRecorderRef.current;
+    const finishWithBlob = (videoBlob: Blob | null) => {
+      mediaRecorderRef.current = null;
+      videoChunksRef.current = [];
+      onDoneRef.current({ ...payload, videoBlob });
+    };
+
+    if (recorder && recorder.state !== "inactive") {
+      recorder.onstop = () => {
+        const type = recorder.mimeType || pickRecorderMimeType() || "video/webm";
+        const blob = new Blob(videoChunksRef.current, { type });
+        finishWithBlob(blob.size > 0 ? blob : null);
+      };
+      try {
+        recorder.stop();
+      } catch {
+        finishWithBlob(null);
+      }
+      return;
+    }
+    finishWithBlob(null);
   };
 
   function start() {
@@ -366,7 +403,41 @@ export function Recorder({
     setReps(0);
     setReachValue(null);
     setElapsed(0);
+    setVideoNote("");
+
+    const stream = videoRef.current?.srcObject;
+    videoChunksRef.current = [];
+    mediaRecorderRef.current = null;
+    if (stream instanceof MediaStream && typeof MediaRecorder !== "undefined") {
+      try {
+        const mimeType = pickRecorderMimeType();
+        const recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_200_000 })
+          : new MediaRecorder(stream, { videoBitsPerSecond: 1_200_000 });
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) videoChunksRef.current.push(event.data);
+        };
+        recorder.onerror = () => setVideoNote("Video recording failed on this device.");
+        recorder.start(1000);
+        mediaRecorderRef.current = recorder;
+        setVideoNote("Saving clip on this phone when you stop.");
+      } catch {
+        setVideoNote("This phone could not start a local video clip.");
+      }
+    } else {
+      setVideoNote("Local video capture is not available in this browser.");
+    }
+
     setRecording(true);
+  }
+
+  function switchCamera(event: React.PointerEvent | React.MouseEvent) {
+    event.stopPropagation();
+    if (recording || switching || camera === "opening") return;
+    setSwitching(true);
+    setFacingMode((current) => (current === "environment" ? "user" : "environment"));
+    // Stream restart is handled by the facingMode effect; clear the busy flag shortly after.
+    window.setTimeout(() => setSwitching(false), 400);
   }
 
   function onFrameTap(event: React.PointerEvent<HTMLDivElement>) {
@@ -459,11 +530,24 @@ export function Recorder({
 
   if (!mounted) return null;
 
+  const mirrored = facingMode === "user";
+
   return createPortal(
     <div className="recorder" role="dialog" aria-modal="true" aria-label={`${title} camera`} ref={shellRef} onPointerDown={onFrameTap}>
-      <video ref={videoRef} playsInline muted autoPlay />
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className={mirrored ? "is-mirrored" : undefined}
+      />
       {posePoints.length >= 27 ? (
-        <svg className="recorder-skeleton" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+        <svg
+          className={mirrored ? "recorder-skeleton is-mirrored" : "recorder-skeleton"}
+          viewBox="0 0 1 1"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
           {[
             [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
             [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
@@ -498,14 +582,37 @@ export function Recorder({
         <div>
           <p className="recorder-title">{title}</p>
           <p className="recorder-hint">{status}</p>
-          {needsPose && !tooSlow ? (
-            <p className="recorder-meta">
-              {profile.label}
-              {poseFps > 0 ? ` · ${poseFps} pose/s` : ""}
-              {` · ${profile.camera.width}×${profile.camera.height}`}
-            </p>
-          ) : null}
+          <p className="recorder-meta">
+            {facingMode === "user" ? "Front" : "Rear"}
+            {needsPose && !tooSlow
+              ? ` · ${profile.label}${poseFps > 0 ? ` · ${poseFps} pose/s` : ""} · ${profile.camera.width}×${profile.camera.height}`
+              : ""}
+            {videoNote ? ` · ${videoNote}` : ""}
+          </p>
         </div>
+        {camera === "live" && !recording ? (
+          <button
+            className="cam-flip"
+            type="button"
+            disabled={switching}
+            aria-label={facingMode === "environment" ? "Switch to front camera" : "Switch to rear camera"}
+            onClick={switchCamera}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M16 4h2a2 2 0 0 1 2 2v2M8 20H6a2 2 0 0 1-2-2v-2M20 8l2 2-2 2M4 16l-2-2 2-2"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="12" cy="12" r="3.25" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+        ) : (
+          <span className="cam-flip-spacer" aria-hidden="true" />
+        )}
       </header>
       {tooSlow ? (
         <div className="recorder-alert" role="alert">

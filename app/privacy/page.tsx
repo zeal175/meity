@@ -23,8 +23,8 @@ export default function PrivacyPage() {
           <p className="kicker">Privacy proof</p>
           <h1>Video stays here.</h1>
           <p className="lede">
-            This build has no upload call. A measured attempt stores a local reference only. The cloud path on
-            every media row is empty.
+            This build has no upload call. Filmed attempts keep the clip in on-device storage (IndexedDB inside the
+            app). The cloud path on every media row stays empty.
           </p>
 
           <div className="facts block">
@@ -96,7 +96,7 @@ export default function PrivacyPage() {
           <section className="block no-print">
             <h2>Clear this device</h2>
             <p className="note" style={{ marginTop: 12 }}>
-              Removes the session, profiles, consent, and results from this browser.
+              Removes the session, profiles, consent, results, and locally stored assessment videos from this phone.
             </p>
             <div className="actions" style={{ marginTop: 16 }}>
               {confirming ? (

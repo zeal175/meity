@@ -507,6 +507,10 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   object-fit: cover;
   background: #000;
 }
+.recorder video.is-mirrored,
+.recorder-skeleton.is-mirrored {
+  transform: scaleX(-1);
+}
 .recorder-skeleton {
   position: absolute;
   inset: 0;
@@ -545,10 +549,15 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   -webkit-user-select: none;
   user-select: none;
 }
-.cam-close {
+.cam-close,
+.cam-flip,
+.cam-flip-spacer {
   width: 44px;
   height: 44px;
   flex: none;
+}
+.cam-close,
+.cam-flip {
   border: 0;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.35);
@@ -556,6 +565,13 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   display: grid;
   place-items: center;
   padding: 0;
+}
+.cam-flip:disabled {
+  opacity: 0.45;
+}
+.recorder-top > div {
+  flex: 1;
+  min-width: 0;
 }
 .recorder-readout {
   position: absolute;

@@ -113,11 +113,14 @@ export function poseBudget(profile: DeviceProfile): PoseBudget {
   };
 }
 
-export function cameraConstraints(profile: DeviceProfile): MediaStreamConstraints {
+export function cameraConstraints(
+  profile: DeviceProfile,
+  facingMode: "environment" | "user" = "environment",
+): MediaStreamConstraints {
   return {
     audio: false,
     video: {
-      facingMode: { ideal: "environment" },
+      facingMode: { ideal: facingMode },
       width: { ideal: profile.camera.width, max: profile.camera.width },
       height: { ideal: profile.camera.height, max: profile.camera.height },
       frameRate: { ideal: profile.camera.frameRate, max: profile.camera.frameRate },

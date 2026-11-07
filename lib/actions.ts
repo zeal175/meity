@@ -198,6 +198,8 @@ export function saveAttempt(
     durationMs: number | null;
     modelVersion: string | null;
     mediaId: string | null;
+    /** Persistent on-device pointer (IndexedDB key). Cloud stays null. */
+    localRef?: string | null;
   },
 ): DB {
   const protocol = getProtocol(input.testCode);
@@ -241,19 +243,18 @@ export function saveAttempt(
     createdAt: now(),
   };
 
-  const media =
-    input.method === "ai" && input.mediaId
-      ? [
-          ...db.media,
-          {
-            id: input.mediaId,
-            attemptId: attempt.id,
-            localRef: `local://attempts/${attempt.id}`,
-            cloudPath: null,
-            uploadedAt: null,
-          },
-        ]
-      : db.media;
+  const media = input.mediaId
+    ? [
+        ...db.media,
+        {
+          id: input.mediaId,
+          attemptId: attempt.id,
+          localRef: input.localRef ?? `idb://athletevision.media.v1/${input.mediaId}`,
+          cloudPath: null,
+          uploadedAt: null,
+        },
+      ]
+    : db.media;
 
   return {
     ...db,

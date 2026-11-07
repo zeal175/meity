@@ -59,6 +59,8 @@ export interface LiveCapture {
   finishMarked: boolean;
   movementStarted: boolean;
   handTimed: boolean;
+  /** Recorded clip for on-device storage; null/omitted if MediaRecorder was unavailable. */
+  videoBlob?: Blob | null;
 }
 
 const UP_ANGLE = 125;
@@ -303,25 +305,45 @@ export function stepReachHold(
   straight: boolean,
   now: number,
 ): ReachHoldState {
+  // A completed 2 s hold is locked. Later pose flicker must not wipe the live
+  // readout while finish still sees accepted=false (empty recapture result).
   if (!straight) {
-    return { ...state, kneesBent: true, holdCm: null, holdStartedAt: 0, accepted: false };
+    if (state.accepted && state.bestCm != null) {
+      return { ...state, kneesBent: true, holdCm: null, holdStartedAt: 0 };
+    }
+    return {
+      bestCm: state.bestCm,
+      holdCm: null,
+      holdStartedAt: 0,
+      accepted: false,
+      kneesBent: true,
+    };
   }
   if (cm == null) {
-    return { ...state, kneesBent: false, holdCm: null, holdStartedAt: 0, accepted: false };
+    if (state.accepted && state.bestCm != null) {
+      return { ...state, kneesBent: false, holdCm: null, holdStartedAt: 0 };
+    }
+    return {
+      bestCm: state.bestCm,
+      holdCm: null,
+      holdStartedAt: 0,
+      accepted: false,
+      kneesBent: false,
+    };
   }
   if (state.holdCm == null || Math.abs(cm - state.holdCm) > HOLD_TOLERANCE_CM) {
     return {
       bestCm: state.bestCm,
       holdCm: cm,
       holdStartedAt: now,
-      accepted: false,
+      accepted: state.accepted,
       kneesBent: false,
     };
   }
   const held = now - state.holdStartedAt >= HOLD_MS;
   const best = state.bestCm == null ? cm : Math.max(state.bestCm, cm);
   return {
-    bestCm: held ? best : state.bestCm,
+    bestCm: held || state.accepted ? best : state.bestCm,
     holdCm: state.holdCm,
     holdStartedAt: state.holdStartedAt,
     accepted: held || state.accepted,

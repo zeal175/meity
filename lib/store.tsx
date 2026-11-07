@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { clearLocalVideos } from "./mediaStore";
 import { markExistingSampleAttempts } from "./sample";
 import { emptyDb, type Athlete, type DB } from "./types";
 
@@ -99,6 +100,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const reset = useCallback(() => {
     try {
       localStorage.removeItem(KEY);
+      void clearLocalVideos();
       const empty = emptyDb();
       dbRef.current = empty;
       setDb(empty);
