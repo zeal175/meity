@@ -2,7 +2,7 @@ import type { AgeGroup, Draft, TestCode } from "./types";
 
 export type RecordMode = "reps" | "clock" | "tape" | "reach" | "none";
 
-export type Point = { x: number; y: number; visibility: number };
+export type Point = { x: number; y: number; visibility: number; presence?: number };
 
 export interface RepState {
   phase: "down" | "up";
@@ -11,6 +11,8 @@ export interface RepState {
   reachedKnees: boolean;
   claspedAtTop: boolean;
   pushedOff: boolean;
+  observedDown: number;
+  observedUp: number;
 }
 
 export interface SitUpFrame {
@@ -59,9 +61,9 @@ export interface LiveCapture {
   handTimed: boolean;
 }
 
-const UP_ANGLE = 110;
-const DOWN_ANGLE = 150;
-const MIN_PHASE_MS = 350;
+const UP_ANGLE = 125;
+const DOWN_ANGLE = 140;
+const MIN_PHASE_MS = 300;
 const MIN_CLIP_MS = 2000;
 const HOLD_MS = 2000;
 const HOLD_TOLERANCE_CM = 1;
@@ -107,6 +109,8 @@ export function initialRepState(): RepState {
     reachedKnees: false,
     claspedAtTop: false,
     pushedOff: false,
+    observedDown: 150,
+    observedUp: 110,
   };
 }
 
@@ -119,7 +123,7 @@ export function initialSprintState(): SprintState {
 }
 
 function visible(point: Point | undefined, min = 0.4): boolean {
-  return (point?.visibility ?? 0) >= min;
+  return (point?.visibility ?? 0) >= min && (point?.presence ?? 1) >= min;
 }
 
 function dist(a: Point, b: Point): number {
@@ -147,7 +151,7 @@ export function hipAngle(points: Point[]): number | null {
   const left = sideVisibility(points, LEFT_SIDE);
   const right = sideVisibility(points, RIGHT_SIDE);
   const indexes = left >= right ? LEFT_SIDE : RIGHT_SIDE;
-  if (Math.max(left, right) < 0.4) return null;
+  if (Math.max(left, right) < 0.25) return null;
   return angleDegrees(points[indexes[0]], points[indexes[1]], points[indexes[2]]);
 }
 
@@ -165,28 +169,26 @@ export function sitUpFrame(points: Point[]): SitUpFrame {
   const rightShoulder = points[RIGHT_SHOULDER];
 
   const wristsClasped =
-    visible(leftWrist) &&
-    visible(rightWrist) &&
-    dist(leftWrist, rightWrist) <= WRIST_MAX &&
-    visible(leftShoulder) &&
-    visible(rightShoulder) &&
-    (leftWrist.y + rightWrist.y) / 2 <= (leftShoulder.y + rightShoulder.y) / 2 + 0.08;
+    visible(leftWrist, 0.25) &&
+    visible(rightWrist, 0.25) &&
+    dist(leftWrist, rightWrist) <= WRIST_MAX * 1.6 &&
+    (!visible(leftShoulder, 0.25) ||
+      !visible(rightShoulder, 0.25) ||
+      (leftWrist.y + rightWrist.y) / 2 <= (leftShoulder.y + rightShoulder.y) / 2 + 0.22);
 
+  // A side-on view often hides one arm. One clearly tracked elbow/knee pair is
+  // sufficient, rather than requiring both sides to be visible.
   const elbowsAtKnees =
-    visible(leftElbow) &&
-    visible(rightElbow) &&
-    visible(leftKnee) &&
-    visible(rightKnee) &&
-    dist(leftElbow, leftKnee) <= ELBOW_KNEE_MAX &&
-    dist(rightElbow, rightKnee) <= ELBOW_KNEE_MAX;
+    (visible(leftElbow, 0.25) && visible(leftKnee, 0.25) && dist(leftElbow, leftKnee) <= ELBOW_KNEE_MAX * 1.5) ||
+    (visible(rightElbow, 0.25) && visible(rightKnee, 0.25) && dist(rightElbow, rightKnee) <= ELBOW_KNEE_MAX * 1.5);
 
   const hipY = ((leftHip?.y ?? 0) + (rightHip?.y ?? 0)) / 2;
   const elbowY = ((leftElbow?.y ?? 0) + (rightElbow?.y ?? 0)) / 2;
   const elbowsOnMat =
-    visible(leftElbow) &&
-    visible(rightElbow) &&
-    visible(leftHip) &&
-    visible(rightHip) &&
+    visible(leftElbow, 0.25) &&
+    visible(rightElbow, 0.25) &&
+    visible(leftHip, 0.25) &&
+    visible(rightHip, 0.25) &&
     elbowY >= hipY - 0.04;
 
   const pushedOff =
@@ -207,12 +209,19 @@ export function sitUpFrame(points: Point[]): SitUpFrame {
  */
 export function stepSitUp(state: RepState, frame: SitUpFrame, now: number): { state: RepState; counted: boolean } {
   if (frame.angle == null) return { state, counted: false };
+  const observedDown = Math.max(state.observedDown, frame.angle);
+  const observedUp = Math.min(state.observedUp, frame.angle);
+  const range = observedDown - observedUp;
+  const upThreshold = range >= 25 ? observedUp + range * 0.42 : UP_ANGLE;
+  const downThreshold = range >= 25 ? observedDown - range * 0.42 : DOWN_ANGLE;
   const waited = now - state.changedAt >= MIN_PHASE_MS;
 
-  if (state.phase === "down" && frame.angle < UP_ANGLE && waited) {
+  if (state.phase === "down" && frame.angle < upThreshold && waited) {
     return {
       state: {
         ...state,
+        observedDown,
+        observedUp,
         phase: "up",
         changedAt: now,
         reachedKnees: frame.elbowsAtKnees,
@@ -227,7 +236,7 @@ export function stepSitUp(state: RepState, frame: SitUpFrame, now: number): { st
     const reachedKnees = state.reachedKnees || frame.elbowsAtKnees;
     const claspedAtTop = state.claspedAtTop || (frame.wristsClasped && frame.elbowsAtKnees);
     const pushedOff = state.pushedOff || frame.pushedOff;
-    if (frame.angle > DOWN_ANGLE && waited) {
+    if (frame.angle > downThreshold && waited) {
       const legal = reachedKnees && claspedAtTop && !pushedOff && frame.elbowsOnMat;
       return {
         state: {
@@ -237,12 +246,14 @@ export function stepSitUp(state: RepState, frame: SitUpFrame, now: number): { st
           reachedKnees: false,
           claspedAtTop: false,
           pushedOff: false,
+          observedDown,
+          observedUp,
         },
         counted: legal,
       };
     }
     return {
-      state: { ...state, reachedKnees, claspedAtTop, pushedOff },
+      state: { ...state, reachedKnees, claspedAtTop, pushedOff, observedDown, observedUp },
       counted: false,
     };
   }

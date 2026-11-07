@@ -25,6 +25,7 @@ import {
   stepSitUp,
   stepSprint,
   type LiveCapture,
+  type Point,
   type ReachHoldState,
   type RecordMode,
   type RepState,
@@ -72,6 +73,7 @@ export function Recorder({
   const nextIntervalRef = useRef(poseBudget(profileRef.current).intervalMs);
   const lastShoulderRef = useRef<number | null>(null);
   const lastAngleRef = useRef<number | null>(null);
+  const smoothedPointsRef = useRef<Point[] | null>(null);
   const onDoneRef = useRef(onDone);
   const finishRef = useRef<(ms?: number) => void>(() => {});
   const [camera, setCamera] = useState<"opening" | "live" | "blocked">("opening");
@@ -93,6 +95,13 @@ export function Recorder({
   const [profile, setProfile] = useState<DeviceProfile>(() => classifyDevice());
   const [poseFps, setPoseFps] = useState(0);
   const [tooSlow, setTooSlow] = useState(false);
+  const [posePoints, setPosePoints] = useState<Point[]>([]);
+  const sitUpFrameReady =
+    mode !== "reps" ||
+    [11, 12, 23, 24, 25, 26].every((index) => {
+      const point = posePoints[index];
+      return point != null && point.visibility >= 0.25 && (point.presence ?? 1) >= 0.25;
+    });
 
   useEffect(() => {
     onDoneRef.current = onDone;
@@ -226,6 +235,7 @@ export function Recorder({
         busyRef.current = false;
         return;
       }
+      setPosePoints(points ?? []);
       const durationMs = performance.now() - started;
       busyRef.current = false;
       perfRef.current = [...perfRef.current, { at: now, durationMs, processed: true }].slice(-40);
@@ -239,11 +249,25 @@ export function Recorder({
       }
 
       if (!points || !recording) return;
+      const previous = smoothedPointsRef.current;
+      const smoothed = points.map((point, index) => {
+        const old = previous?.[index];
+        if (!old) return point;
+        const weight = point.visibility < 0.25 ? 0.18 : 0.35;
+        return {
+          ...point,
+          x: old.x + (point.x - old.x) * weight,
+          y: old.y + (point.y - old.y) * weight,
+          visibility: point.visibility,
+          presence: point.presence,
+        };
+      });
+      smoothedPointsRef.current = smoothed;
       seen.current += 1;
       let sudden = false;
 
       if (mode === "reps") {
-        const frame = sitUpFrame(points);
+        const frame = sitUpFrame(smoothed);
         if (frame.angle != null && lastAngleRef.current != null) {
           sudden = Math.abs(frame.angle - lastAngleRef.current) >= 18;
         }
@@ -336,6 +360,7 @@ export function Recorder({
     seen.current = 0;
     lastShoulderRef.current = null;
     lastAngleRef.current = null;
+    smoothedPointsRef.current = null;
     startedAt.current = performance.now();
     finishing.current = false;
     setReps(0);
@@ -420,12 +445,15 @@ export function Recorder({
                           : "Stop when the attempt is done, then enter the tape reading."
                     : mode === "clock" && finishX == null
                       ? `${hint} Tap the finish line in the frame, then record.`
+                      : mode === "reps" && !sitUpFrameReady
+                        ? "Move the camera back and keep both shoulders, hips, and knees visible."
                       : hint;
 
   const canRecord =
     camera === "live" &&
     !tooSlow &&
     !(needsPose && model === "loading") &&
+    !(mode === "reps" && !sitUpFrameReady) &&
     !(mode === "reach" && marks.length < 2) &&
     !(mode === "reach" && model === "failed");
 
@@ -434,6 +462,23 @@ export function Recorder({
   return createPortal(
     <div className="recorder" role="dialog" aria-modal="true" aria-label={`${title} camera`} ref={shellRef} onPointerDown={onFrameTap}>
       <video ref={videoRef} playsInline muted autoPlay />
+      {posePoints.length >= 27 ? (
+        <svg className="recorder-skeleton" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+          {[
+            [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+            [11, 23], [12, 24], [23, 24], [23, 25], [25, 27],
+            [24, 26], [26, 28], [23, 24],
+          ].map(([from, to]) => {
+            const a = posePoints[from];
+            const b = posePoints[to];
+            if (!a || !b || a.visibility < 0.25 || b.visibility < 0.25) return null;
+            return <line key={`${from}-${to}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
+          })}
+          {posePoints.map((point, index) =>
+            point.visibility >= 0.25 ? <circle key={index} cx={point.x} cy={point.y} r="0.012" /> : null,
+          )}
+        </svg>
+      ) : null}
       {marks.map((mark) => (
         <span
           key={`${mark.cm}-${mark.x}`}

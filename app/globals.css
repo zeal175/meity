@@ -397,7 +397,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .frame-copy {
   position: relative;
@@ -499,6 +499,25 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   height: 100%;
   object-fit: cover;
   background: #000;
+}
+.recorder-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.recorder-skeleton line {
+  stroke: #55e6a5;
+  stroke-width: 0.008;
+  stroke-linecap: round;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+}
+.recorder-skeleton circle {
+  fill: #fff;
+  stroke: #55e6a5;
+  stroke-width: 0.004;
 }
 .recorder-top {
   position: absolute;
