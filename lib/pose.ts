@@ -1,10 +1,8 @@
 import type { Point } from "./measure";
 
-const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.0/wasm";
-const MODEL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-const FULL_MODEL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+const WASM = "/mediapipe";
+const MODEL = "/mediapipe/pose_landmarker_lite.task";
+const FULL_MODEL = "/mediapipe/pose_landmarker_full.task";
 
 export interface PoseTracker {
   detect(video: HTMLVideoElement, timestamp: number): Point[] | null;

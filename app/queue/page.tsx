@@ -36,7 +36,7 @@ export default function QueuePage() {
                   const protocol = getProtocol(assessment.testCode);
                   const count = db.attempts.filter((item) => item.assessmentId === assessment.id).length;
                   return (
-                    <Link key={assessment.id} href={`/report/${assessment.id}`} className="person">
+                    <Link key={assessment.id} href={`/report?id=${encodeURIComponent(assessment.id)}`} className="person">
                       <div>
                         <strong>{athlete?.name ?? "Unknown"}</strong>
                         <p className="meta">

@@ -40,7 +40,7 @@ export default function NewAthletePage() {
 
   useEffect(() => {
     if (createdId && db?.athletes.some((athlete) => athlete.id === createdId)) {
-      router.push(`/athletes/${createdId}`);
+      router.push(`/athletes/detail?id=${encodeURIComponent(createdId)}`);
     }
   }, [createdId, db, router]);
 

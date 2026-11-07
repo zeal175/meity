@@ -72,7 +72,7 @@ function AthleteList({ coach, onSample }: { coach: boolean; onSample: () => void
             const summary = athleteSummary(db, athlete.id);
             const group = ageGroupLabel(ageGroup(athlete.dob));
             return (
-              <Link key={athlete.id} href={`/athletes/${athlete.id}`} className="person">
+              <Link key={athlete.id} href={`/athletes/detail?id=${encodeURIComponent(athlete.id)}`} className="person">
                 <div>
                   <strong>{athlete.name}</strong>
                   <p className="meta">

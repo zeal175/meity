@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect } from "react";
 import type { Assessment, Session } from "@/lib/types";
 import { useStore } from "@/lib/store";
 import { IconAthletes, IconBack, IconQueue, IconShield, Logo } from "./Icons";
@@ -28,19 +28,31 @@ export function Loading() {
   );
 }
 
-function backTarget(path: string, assessments: Assessment[]): string | null {
-  if (path === "/athletes" || path === "/queue" || path === "/privacy") return null;
-  if (path === "/athletes/new") return "/athletes";
-  const athlete = /^\/athletes\/([^/]+)$/.exec(path);
-  if (athlete) return "/athletes";
-  const catalog = /^\/assess\/([^/]+)$/.exec(path);
-  if (catalog) return `/athletes/${catalog[1]}`;
-  const test = /^\/assess\/([^/]+)\/[^/]+$/.exec(path);
-  if (test) return `/assess/${test[1]}`;
-  const report = /^\/report\/([^/]+)$/.exec(path);
-  if (report) {
-    const found = assessments.find((item) => item.id === report[1]);
-    return found ? `/athletes/${found.athleteId}` : "/athletes";
+function normalizePath(path: string): string {
+  return path.replace(/\/$/, "") || "/";
+}
+
+function backTarget(
+  path: string,
+  search: URLSearchParams,
+  assessments: Assessment[],
+): string | null {
+  const base = normalizePath(path);
+  if (base === "/athletes" || base === "/queue" || base === "/privacy") return null;
+  if (base === "/athletes/new") return "/athletes";
+  if (base === "/athletes/detail") return "/athletes";
+  if (base === "/assess") {
+    const athleteId = search.get("athleteId");
+    return athleteId ? `/athletes/detail?id=${encodeURIComponent(athleteId)}` : "/athletes";
+  }
+  if (base === "/assess/session") {
+    const athleteId = search.get("athleteId");
+    return athleteId ? `/assess?athleteId=${encodeURIComponent(athleteId)}` : "/athletes";
+  }
+  if (base === "/report") {
+    const reportId = search.get("id");
+    const found = reportId ? assessments.find((item) => item.id === reportId) : undefined;
+    return found ? `/athletes/detail?id=${encodeURIComponent(found.athleteId)}` : "/athletes";
   }
   return "/athletes";
 }
@@ -57,7 +69,8 @@ function Shell({
   children: React.ReactNode;
 }) {
   const path = usePathname();
-  const back = backTarget(path, assessments);
+  const search = useSearchParams();
+  const back = backTarget(path, search, assessments);
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
   const homeLabel = session.role === "coach" ? "Athletes" : "Profile";
 
@@ -102,6 +115,14 @@ function Shell({
 }
 
 export function Screen({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense fallback={<Loading />}>
+      <ScreenBody>{children}</ScreenBody>
+    </Suspense>
+  );
+}
+
+function ScreenBody({ children }: { children: React.ReactNode }) {
   const { db } = useStore();
   const router = useRouter();
 
