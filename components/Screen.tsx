@@ -7,7 +7,8 @@ import type { Assessment, Session } from "@/lib/types";
 import { useI18n, useT } from "@/lib/i18n";
 import { syncSystemBars } from "@/lib/native";
 import { useStore } from "@/lib/store";
-import { IconAthletes, IconBack, IconQueue, IconShield, IconSun, Logo } from "./Icons";
+import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeId } from "@/lib/theme";
+import { IconAthletes, IconAura, IconBack, IconMoon, IconQueue, IconShield, IconSun, Logo } from "./Icons";
 
 export function Phone({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) {
   return (
@@ -144,44 +145,36 @@ function Shell({
   );
 }
 
-const THEME_KEY = "athletevision.theme";
-
 /**
- * Sunlight mode: black on white with a dark green accent, for testing outdoors in direct sun
- * where the dark theme washes out. The choice is kept on the phone; layout.tsx applies it
- * before the first paint.
+ * Cycles Charcoal → Aura (lime–lavender) → Sunlight.
+ * Choice is kept on the phone; layout.tsx applies it before the first paint.
  */
 export function ThemeSwitch() {
   const t = useT();
-  const [sun, setSun] = useState(false);
+  const [theme, setTheme] = useState<ThemeId>("dark");
 
   useEffect(() => {
-    const on = document.documentElement.getAttribute("data-theme") === "sun";
-    setSun(on);
-    syncSystemBars(on);
+    const current = readTheme();
+    setTheme(current);
+    syncSystemBars(current);
   }, []);
+
+  const label = t(themeLabel(theme));
 
   return (
     <button
       type="button"
-      className={sun ? "lang-btn theme-btn is-on" : "lang-btn theme-btn"}
-      aria-pressed={sun}
-      aria-label={t("Sunlight mode")}
-      title={t("Sunlight mode")}
+      className={theme === "dark" ? "lang-btn theme-btn" : "lang-btn theme-btn is-on"}
+      aria-label={label}
+      title={label}
       onClick={() => {
-        const next = !sun;
-        setSun(next);
-        if (next) document.documentElement.setAttribute("data-theme", "sun");
-        else document.documentElement.removeAttribute("data-theme");
+        const next = nextTheme(theme);
+        applyTheme(next);
+        setTheme(next);
         syncSystemBars(next);
-        try {
-          localStorage.setItem(THEME_KEY, next ? "sun" : "dark");
-        } catch {
-          // Private mode: the choice lasts for this visit.
-        }
       }}
     >
-      <IconSun />
+      {theme === "sun" ? <IconSun /> : theme === "aura" ? <IconAura /> : <IconMoon />}
     </button>
   );
 }

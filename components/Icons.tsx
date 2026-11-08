@@ -77,6 +77,36 @@ export function IconSun() {
   );
 }
 
+/** Soft gradient orb for Aura theme control. */
+export function IconAura() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="av-aura" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#e8f07a" />
+          <stop offset="0.55" stopColor="#b8c4ff" />
+          <stop offset="1" stopColor="#c9b8ff" />
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="7.25" fill="url(#av-aura)" opacity="0.95" />
+      <circle cx="12" cy="12" r="7.25" stroke="currentColor" strokeWidth="1.2" opacity="0.35" />
+    </svg>
+  );
+}
+
+export function IconMoon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M16.5 3.8A8.5 8.5 0 1 0 20.2 14.4 7 7 0 0 1 16.5 3.8z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function IconChevron() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope } from "next/font/google";
+import { AppBoot } from "@/components/AppBoot";
 import { Press } from "@/components/Press";
 import { LanguageProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/lib/store";
@@ -41,7 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         ) : null}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem("athletevision.theme")==="sun")document.documentElement.setAttribute("data-theme","sun")}catch(e){}`,
+            __html: `try{var t=localStorage.getItem("athletevision.theme");if(t==="sun"||t==="aura")document.documentElement.setAttribute("data-theme",t)}catch(e){}`,
           }}
         />
       </head>
@@ -49,7 +50,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <LanguageProvider>
           <StoreProvider>
             <Press />
-            {children}
+            <AppBoot>{children}</AppBoot>
           </StoreProvider>
         </LanguageProvider>
       </body>

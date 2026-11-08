@@ -904,6 +904,8 @@ export const HI: Record<string, string> = {
   "Not done": "अभी बाकी",
   "{n} of {total}": "{total} में से {n}",
   "Sunlight mode": "धूप मोड",
+  "Aura mode": "आभा मोड",
+  "Charcoal mode": "चारकोल मोड",
 
   // ---------- Assessment report ----------
   Report: "रिपोर्ट",

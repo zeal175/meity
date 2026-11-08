@@ -27,6 +27,7 @@
   --touch: 56px;
   --glow: none;
   --glow-strong: none;
+  --boot-glow: radial-gradient(circle, rgba(255, 174, 106, 0.28), transparent 68%);
 }
 
 * { box-sizing: border-box; }
@@ -2262,6 +2263,168 @@ a.battery-tile:active { transform: scale(0.97); }
 .theme-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; padding: 0; }
 .theme-btn.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
+/* ---------- App open sequence ---------- */
+.app-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  pointer-events: none;
+  animation: boot-hold 0.78s ease both;
+}
+.app-boot.is-out {
+  animation: boot-fade 0.3s ease forwards;
+}
+.app-boot-glow {
+  position: absolute;
+  width: min(120vw, 520px);
+  height: min(120vw, 520px);
+  border-radius: 50%;
+  background: var(--boot-glow, radial-gradient(circle, rgba(255, 174, 106, 0.28), transparent 68%));
+  filter: blur(8px);
+  animation: boot-glow 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.app-boot-mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  color: var(--ink);
+  animation: boot-mark 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.app-boot-mark p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+@keyframes boot-hold {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+@keyframes boot-fade {
+  to { opacity: 0; visibility: hidden; }
+}
+@keyframes boot-glow {
+  from { transform: scale(0.55); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes boot-mark {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+.screen-hub .hero-grid .hero-tile:nth-child(1) { animation: tile-rise 0.45s 0.05s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.screen-hub .hero-grid .hero-tile:nth-child(2) { animation: tile-rise 0.45s 0.1s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.screen-hub .hero-grid .hero-tile:nth-child(3) { animation: tile-rise 0.45s 0.15s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.screen-hub .hero-grid .hero-tile:nth-child(4) { animation: tile-rise 0.45s 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes tile-rise {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-boot,
+  .app-boot.is-out,
+  .app-boot-glow,
+  .app-boot-mark,
+  .screen-hub .hero-grid .hero-tile { animation: none !important; }
+}
+
+/* Aura mode: charcoal with lime → lavender gradient, soft premium surfaces. */
+html[data-theme="aura"] {
+  color-scheme: dark;
+  --paper: #101014;
+  --surface: #18181f;
+  --surface-2: #24242e;
+  --ink: #f5f5f8;
+  --muted: #9b9ba8;
+  --faint: #6f6f7c;
+  --line: #2a2a34;
+  --accent: #d7ef7a;
+  --accent-ink: #121218;
+  --accent-hover: #e8f07a;
+  --accent-soft: rgba(215, 239, 122, 0.14);
+  --good-soft: rgba(184, 196, 255, 0.16);
+  --warn: #f0c56a;
+  --warn-soft: rgba(240, 197, 106, 0.14);
+  --bad: #f28b82;
+  --bad-soft: rgba(242, 139, 130, 0.14);
+  --frame: #07070a;
+  --aura-grad: linear-gradient(135deg, #e8f07a 0%, #b8c4ff 52%, #c9b8ff 100%);
+  --boot-glow: radial-gradient(circle, rgba(184, 196, 255, 0.34), rgba(232, 240, 122, 0.12), transparent 70%);
+  --glow: none;
+  --glow-strong: none;
+}
+html[data-theme="aura"] .hero {
+  background: var(--aura-grad) !important;
+  color: #121218 !important;
+}
+html[data-theme="aura"] .hero-title,
+html[data-theme="aura"] .hero-kicker,
+html[data-theme="aura"] .hero-lede {
+  color: #121218 !important;
+}
+html[data-theme="aura"] .hero-kicker,
+html[data-theme="aura"] .hero-lede {
+  color: rgba(18, 18, 24, 0.68) !important;
+}
+html[data-theme="aura"] .hero-tools .lang-btn,
+html[data-theme="aura"] .hero-tools .theme-btn {
+  border-color: rgba(18, 18, 24, 0.16);
+  background: rgba(18, 18, 24, 0.08);
+  color: #121218;
+}
+html[data-theme="aura"] .btn-primary {
+  background: var(--aura-grad) !important;
+  color: #121218 !important;
+}
+html[data-theme="aura"] .btn-primary:active:not(:disabled),
+html[data-theme="aura"] .btn-primary.is-pressed:not(:disabled) {
+  filter: brightness(0.96);
+}
+html[data-theme="aura"] .tab.is-on {
+  color: #e8f07a;
+  background: rgba(184, 196, 255, 0.12);
+}
+html[data-theme="aura"] .tabbar,
+html[data-theme="aura"] .dock {
+  background: #0b0b10;
+}
+html[data-theme="aura"] .kicker {
+  background: var(--aura-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+html[data-theme="aura"] .pill-good,
+html[data-theme="aura"] .battery-tile.is-done {
+  border-color: #b8c4ff;
+}
+html[data-theme="aura"] .boot-spinner {
+  border-color: #2a2a34;
+  border-top-color: #b8c4ff;
+}
+html[data-theme="aura"] .theme-btn.is-on {
+  background: var(--aura-grad);
+  border-color: transparent;
+  color: #121218;
+}
+html[data-theme="aura"] .list-sheet,
+html[data-theme="aura"] .menu-sheet,
+html[data-theme="aura"] .hero-tile,
+html[data-theme="aura"] .search-bar {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+}
+html[data-theme="aura"] ::selection {
+  background: rgba(184, 196, 255, 0.35);
+  color: #121218;
+}
+
 /* Sunlight mode (ThemeSwitch): black on white with a dark green accent, no glow or translucency. */
 html[data-theme="sun"] {
   color-scheme: light;
@@ -2366,6 +2529,7 @@ html[data-theme="sun"] .hero-tools .theme-btn {
 @page { size: A4; margin: 12mm; }
 @media print {
   :root,
+  html[data-theme="aura"],
   html[data-theme="sun"] {
     color-scheme: light;
     --paper: #ffffff;
