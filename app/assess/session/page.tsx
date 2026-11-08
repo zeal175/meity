@@ -7,6 +7,7 @@ import { CaptureScreen, type CaptureResult } from "@/components/capture/CaptureS
 import { SetupDiagram } from "@/components/capture/Diagrams";
 import { EnduranceTimer, type TimerResult } from "@/components/capture/EnduranceTimer";
 import { Screen } from "@/components/Screen";
+import { useToast } from "@/components/Toast";
 import { saveAttempt } from "@/lib/actions";
 import { bmiReading } from "@/lib/bmi";
 import {
@@ -98,6 +99,7 @@ function storeCalibration(code: string, calibration: Calibration) {
 function Session({ athleteId, protocol }: { athleteId: string; protocol: Protocol }) {
   const { t, lang } = useI18n();
   const router = useRouter();
+  const toast = useToast();
   const { db, commit } = useStore();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
   const plan = useMemo(() => capturePlan(protocol.code), [protocol.code]);
@@ -322,9 +324,9 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     setStep("brief");
     setError("");
     const left = protocol.attempts - index;
-    setNotice(
-      `${t("Attempt {n} saved on this device.", { n: index })}${left > 0 ? ` ${t("{n} left.", { n: left })}` : ""}${mediaNote}`,
-    );
+    const saved = `${t("Attempt {n} saved on this device.", { n: index })}${left > 0 ? ` ${t("{n} left.", { n: left })}` : ""}${mediaNote}`;
+    setNotice(saved);
+    toast.show(saved);
   }
 
   const announcement = `${athlete.name}, ${athlete.externalId}. ${t(protocol.name)}, ${t("attempt")} ${attempts.length + 1}. ${new Date().toLocaleDateString(localeOf(lang), { day: "numeric", month: "long", year: "numeric" })}.`;

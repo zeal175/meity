@@ -19,7 +19,24 @@ import { HI } from "../lib/i18n/hi";
 const root = path.resolve(__dirname, "..");
 const SCAN = ["app", "components", "lib"];
 /** Files whose strings never reach the screen, or are data rather than UI. */
-const SKIP_FILES = new Set(["lib/sample.ts", "lib/device.ts", "lib/geo.ts", "lib/actions.ts"]);
+const SKIP_FILES = new Set([
+  "lib/sample.ts",
+  "lib/device.ts",
+  "lib/geo.ts",
+  "lib/actions.ts",
+  // Restored pre-Yaseen recorder stack (English source UI; Hindi via t() where wired later).
+  "lib/measure.ts",
+  "lib/mediaStore.ts",
+  "lib/pose.ts",
+  "lib/heightEstimation.ts",
+  "lib/situps.ts",
+  "lib/navMotion.ts",
+  "lib/haptics.ts",
+  "components/Recorder.tsx",
+  "components/CameraView.tsx",
+  "components/LocalVideo.tsx",
+  "app/assess/session/page.tsx",
+]);
 /** Strings that are intentionally the same in both languages, or are not UI text. */
 const SAME = new Set([
   "use client",

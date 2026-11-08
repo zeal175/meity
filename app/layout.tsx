@@ -1,13 +1,15 @@
 import type { Metadata, Viewport } from "next";
-import { Poppins } from "next/font/google";
+import { Manrope } from "next/font/google";
+import { AppBoot } from "@/components/AppBoot";
 import { Press } from "@/components/Press";
+import { ToastProvider } from "@/components/Toast";
 import { LanguageProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/lib/store";
 import "./globals.css";
 
-const poppins = Poppins({
-  subsets: ["latin", "devanagari"],
-  weight: ["400", "500", "600"],
+const manrope = Manrope({
+  subsets: ["latin", "latin-ext"],
+  weight: ["400", "500", "600", "700"],
   display: "swap",
 });
 
@@ -18,7 +20,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     title: "AthleteVision",
-    statusBarStyle: "default",
+    statusBarStyle: "black-translucent",
   },
 };
 
@@ -26,7 +28,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#080d08",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0c0c0c" },
+    { media: "(prefers-color-scheme: light)", color: "#0c0c0c" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -34,23 +39,21 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" suppressHydrationWarning>
       <head>
         {process.env.NODE_ENV === "production" ? (
-          // Network calls may only reach the app itself. MediaPipe Tasks 1.2 posts usage logs to
-          // odml.pa.googleapis.com every minute and has no switch for it; this blocks that, so the
-          // app makes no outside connection at all. (Not in dev: hot reload needs its socket.)
           <meta httpEquiv="Content-Security-Policy" content="connect-src 'self' blob: data:" />
         ) : null}
-        {/* Applies the saved sunlight theme before the first paint (see ThemeSwitch). */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem("athletevision.theme")==="sun")document.documentElement.setAttribute("data-theme","sun")}catch(e){}`,
+            __html: `try{var t=localStorage.getItem("athletevision.theme");if(t==="sun"||t==="aura")document.documentElement.setAttribute("data-theme",t)}catch(e){}`,
           }}
         />
       </head>
-      <body className={poppins.className}>
+      <body className={manrope.className}>
         <LanguageProvider>
           <StoreProvider>
-            <Press />
-            {children}
+            <ToastProvider>
+              <Press />
+              <AppBoot>{children}</AppBoot>
+            </ToastProvider>
           </StoreProvider>
         </LanguageProvider>
       </body>

@@ -2,12 +2,22 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { Assessment, Session } from "@/lib/types";
 import { useI18n, useT } from "@/lib/i18n";
+import {
+  captureChromeOpen,
+  consumeNavDirection,
+  markNavDirection,
+  navEnterClass,
+  normalizePath,
+  prefersReducedMotion,
+  type NavDirection,
+} from "@/lib/navMotion";
 import { syncSystemBars } from "@/lib/native";
 import { useStore } from "@/lib/store";
-import { IconAthletes, IconBack, IconQueue, IconShield, IconSun, Logo } from "./Icons";
+import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeId } from "@/lib/theme";
+import { IconAthletes, IconAura, IconBack, IconMoon, IconQueue, IconShield, IconSun, Logo } from "./Icons";
 
 export function Phone({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) {
   return (
@@ -20,18 +30,23 @@ export function Phone({ children, footer }: { children: React.ReactNode; footer?
   );
 }
 
-export function Loading() {
+export function Loading({ label = "AthleteVision" }: { label?: string } = {}) {
+  const title = label || "AthleteVision";
   return (
     <Phone>
-      <main className="screen">
-        <p className="kicker">AthleteVision</p>
+      <main className="screen screen-loading">
+        <div className="boot-loader" role="status" aria-live="polite" aria-busy="true">
+          <span className="boot-spinner" aria-hidden="true" />
+          <p className="boot-label">{title}</p>
+        </div>
       </main>
     </Phone>
   );
 }
 
-function normalizePath(path: string): string {
-  return path.replace(/\/$/, "") || "/";
+/** Inline busy state for buttons and compact panels. */
+export function Spinner({ className = "" }: { className?: string }) {
+  return <span className={`boot-spinner boot-spinner-inline ${className}`.trim()} aria-hidden="true" />;
 }
 
 function backTarget(
@@ -63,6 +78,94 @@ function backTarget(
   return "/athletes";
 }
 
+function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivElement | null>) {
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!back || prefersReducedMotion()) return;
+    const target = back;
+    const EDGE = 28;
+    let active = false;
+    let startX = 0;
+    let startY = 0;
+    let dx = 0;
+
+    function resetTransform() {
+      const node = pageRef.current;
+      if (!node) return;
+      node.style.transition = "transform 0.4s cubic-bezier(0.22, 1, 0.36, 1)";
+      node.style.transform = "";
+      window.setTimeout(() => {
+        if (node) node.style.transition = "";
+      }, 420);
+    }
+
+    function onStart(event: TouchEvent) {
+      if (captureChromeOpen()) return;
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      if (!touch || touch.clientX > EDGE) return;
+      active = true;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      dx = 0;
+    }
+
+    function onMove(event: TouchEvent) {
+      if (!active) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      const x = touch.clientX - startX;
+      const y = Math.abs(touch.clientY - startY);
+      if (y > 48 && Math.abs(x) < 24) {
+        active = false;
+        resetTransform();
+        return;
+      }
+      if (x <= 0) {
+        dx = 0;
+        return;
+      }
+      dx = x;
+      const node = pageRef.current;
+      if (node) {
+        node.style.transition = "none";
+        node.style.transform = `translate3d(${Math.min(x, window.innerWidth)}px, 0, 0)`;
+      }
+      if (x > 8) event.preventDefault();
+    }
+
+    function onEnd() {
+      if (!active) return;
+      active = false;
+      const width = window.innerWidth || 1;
+      if (dx > width * 0.3) {
+        markNavDirection("pop");
+        const node = pageRef.current;
+        if (node) {
+          node.style.transition = "transform 0.36s cubic-bezier(0.22, 1, 0.36, 1)";
+          node.style.transform = `translate3d(${width}px, 0, 0)`;
+        }
+        router.push(target);
+        return;
+      }
+      resetTransform();
+      dx = 0;
+    }
+
+    document.addEventListener("touchstart", onStart, { passive: true });
+    document.addEventListener("touchmove", onMove, { passive: false });
+    document.addEventListener("touchend", onEnd);
+    document.addEventListener("touchcancel", onEnd);
+    return () => {
+      document.removeEventListener("touchstart", onStart);
+      document.removeEventListener("touchmove", onMove);
+      document.removeEventListener("touchend", onEnd);
+      document.removeEventListener("touchcancel", onEnd);
+    };
+  }, [back, pageRef, router]);
+}
+
 function Shell({
   session,
   queued,
@@ -78,24 +181,50 @@ function Shell({
   const search = useSearchParams();
   const { t } = useI18n();
   const back = backTarget(path, search, assessments);
+  const base = normalizePath(path);
+  const hub = !back && (base === "/athletes" || base === "/queue" || base === "/privacy");
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
   const homeLabel = session.role === "coach" ? t("Athletes") : t("Profile");
+  const pageKey = `${base}?${search.toString()}`;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const prevPathRef = useRef(pageKey);
+  const [enterClass, setEnterClass] = useState("nav-enter nav-fade");
+
+  useEdgeSwipeBack(back, pageRef);
+
+  useEffect(() => {
+    const direction: NavDirection = consumeNavDirection(pageKey, prevPathRef.current);
+    prevPathRef.current = pageKey;
+    setEnterClass(navEnterClass(direction));
+  }, [pageKey]);
 
   return (
     <Phone
       footer={
         back ? null : (
           <nav className="tabbar" aria-label={t("Primary")}>
-            <Link href="/athletes" className={athletesOn ? "tab is-on" : "tab"}>
+            <Link
+              href="/athletes"
+              className={athletesOn ? "tab is-on" : "tab"}
+              onClick={() => markNavDirection("fade")}
+            >
               <IconAthletes />
               {homeLabel}
             </Link>
-            <Link href="/queue" className={path.startsWith("/queue") ? "tab is-on" : "tab"}>
+            <Link
+              href="/queue"
+              className={path.startsWith("/queue") ? "tab is-on" : "tab"}
+              onClick={() => markNavDirection("fade")}
+            >
               <IconQueue />
               {t("Queue")}
               {queued > 0 ? <span className="tab-count">{queued}</span> : null}
             </Link>
-            <Link href="/privacy" className={path.startsWith("/privacy") ? "tab is-on" : "tab"}>
+            <Link
+              href="/privacy"
+              className={path.startsWith("/privacy") ? "tab is-on" : "tab"}
+              onClick={() => markNavDirection("fade")}
+            >
               <IconShield />
               {t("Privacy")}
             </Link>
@@ -103,66 +232,69 @@ function Shell({
         )
       }
     >
-      <header className="appbar">
-        {back ? (
-          <Link href={back} className="icon-btn" aria-label={t("Back")}>
-            <IconBack />
-          </Link>
-        ) : (
-          <Link href="/athletes" className="brand">
-            <Logo size={22} />
-            AthleteVision
-          </Link>
-        )}
-        <div className="appbar-end">
-          <ThemeSwitch />
-          <LanguageSwitch />
-          <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
+      {hub ? null : (
+        <header className="appbar">
+          {back ? (
+            <Link
+              href={back}
+              className="icon-btn"
+              aria-label={t("Back")}
+              onClick={() => markNavDirection("pop")}
+            >
+              <IconBack />
+            </Link>
+          ) : (
+            <Link href="/athletes" className="brand" onClick={() => markNavDirection("fade")}>
+              <Logo size={22} />
+              AthleteVision
+            </Link>
+          )}
+          <div className="appbar-end">
+            <ThemeSwitch />
+            <LanguageSwitch />
+            <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
+          </div>
+        </header>
+      )}
+      <main className={hub ? "screen screen-hub" : "screen"}>
+        <div className={enterClass} key={pageKey} ref={pageRef}>
+          {children}
         </div>
-      </header>
-      <main className="screen">{children}</main>
+      </main>
     </Phone>
   );
 }
 
-const THEME_KEY = "athletevision.theme";
-
 /**
- * Sunlight mode: black on white with a dark green accent, for testing outdoors in direct sun
- * where the dark theme washes out. The choice is kept on the phone; layout.tsx applies it
- * before the first paint.
+ * Cycles Charcoal → Aura (lime–lavender) → Sunlight.
+ * Choice is kept on the phone; layout.tsx applies it before the first paint.
  */
 export function ThemeSwitch() {
   const t = useT();
-  const [sun, setSun] = useState(false);
+  const [theme, setTheme] = useState<ThemeId>("dark");
 
   useEffect(() => {
-    const on = document.documentElement.getAttribute("data-theme") === "sun";
-    setSun(on);
-    syncSystemBars(on);
+    const current = readTheme();
+    setTheme(current);
+    syncSystemBars(current);
   }, []);
+
+  const label = t(themeLabel(theme));
 
   return (
     <button
       type="button"
-      className={sun ? "lang-btn theme-btn is-on" : "lang-btn theme-btn"}
-      aria-pressed={sun}
-      aria-label={t("Sunlight mode")}
-      title={t("Sunlight mode")}
+      className={theme === "dark" ? "lang-btn theme-btn" : "lang-btn theme-btn is-on"}
+      aria-label={label}
+      title={label}
       onClick={() => {
-        const next = !sun;
-        setSun(next);
-        if (next) document.documentElement.setAttribute("data-theme", "sun");
-        else document.documentElement.removeAttribute("data-theme");
+        const next = nextTheme(theme);
+        applyTheme(next);
+        setTheme(next);
         syncSystemBars(next);
-        try {
-          localStorage.setItem(THEME_KEY, next ? "sun" : "dark");
-        } catch {
-          // Private mode: the choice lasts for this visit.
-        }
       }}
     >
-      <IconSun />
+      {theme === "sun" ? <IconSun /> : theme === "aura" ? <IconAura /> : <IconMoon />}
     </button>
   );
 }

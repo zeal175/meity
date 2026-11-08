@@ -34,12 +34,13 @@ export async function printDocument(name: string): Promise<void> {
 }
 
 /**
- * Status-bar and gesture-bar icons follow the app's theme, not the phone's: light icons on the dark
- * theme, dark icons in sunlight mode. Capacitor's default follows the phone, which left dark icons on
+ * Status-bar and gesture-bar icons follow the app's theme, not the phone's: light icons on dark /
+ * aura, dark icons in sunlight mode. Capacitor's default follows the phone, which left dark icons on
  * the dark app whenever the phone was in light mode.
  */
-export function syncSystemBars(sun: boolean): void {
+export function syncSystemBars(themeOrSun: boolean | "dark" | "aura" | "sun"): void {
   if (!isNative()) return;
+  const sun = themeOrSun === true || themeOrSun === "sun";
   SystemBars.setStyle({ style: sun ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => undefined);
 }
 
