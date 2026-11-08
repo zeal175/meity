@@ -316,10 +316,9 @@ export const HI: Record<string, string> = {
   "Stop and score": "रोकें और स्कोर करें",
   "Working out the result…": "परिणाम निकाला जा रहा है…",
   "Phone placement": "फ़ोन की जगह",
-  "side, 2 m": "बगल से, 2 मी",
-  "side, 4 m": "बगल से, 4 मी",
-  "side, wide": "बगल से, चौड़ा",
-  "level, 2.5 m": "समतल, 2.5 मी",
+  "From above": "ऊपर से",
+  "From the side": "बगल से",
+  "On the screen": "स्क्रीन पर",
   "Phone level ({deg}°)": "फ़ोन समतल ({deg}°)",
   "Phone level": "फ़ोन समतल",
   "Too dark": "बहुत अँधेरा",
@@ -851,6 +850,8 @@ export const HI: Record<string, string> = {
   "The attempt did not start. Press start with the athlete lying in view.": "प्रयास शुरू नहीं हुआ। खिलाड़ी के कैमरे में लेटे होने पर शुरू दबाएँ।",
   "The athlete was out of view for too much of the attempt. Move the phone back and keep the whole body in frame.":
     "प्रयास के बहुत हिस्से में खिलाड़ी नज़र से बाहर रहा। फ़ोन पीछे करें और पूरा शरीर फ़्रेम में रखें।",
+  "The athlete was never seen lying back. Put the phone side-on at mat height, 2–3 m away, with the athlete's whole body in view.":
+    "खिलाड़ी कभी पीठ के बल लेटा हुआ नहीं दिखा। फ़ोन को चटाई की ऊँचाई पर बगल से, 2–3 मी दूर रखें ताकि खिलाड़ी का पूरा शरीर दिखे।",
   "The camera was not side-on for much of the attempt.": "प्रयास के अधिकतर समय कैमरा बगल से नहीं था।",
   "Knees were about {deg}° (handbook: under 90°).": "घुटने लगभग {deg}° थे (हैंडबुक: 90° से कम)।",
   "Tracking ran at {n} frames a second; quick sit-ups may be missed.": "ट्रैकिंग {n} फ़्रेम प्रति सेकंड पर चली; तेज़ सिट-अप छूट सकते हैं।",

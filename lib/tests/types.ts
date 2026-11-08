@@ -21,6 +21,8 @@ export interface AnalyzerFrame {
   raw: Pose | null;
   /** Everyone else in view (partner, second runner). */
   others: Pose[];
+  /** Who `athlete` is. A change means the tracker moved to a different person. */
+  athleteId?: number | null;
   motion?: MotionSample | null;
   /** Present only on frames where the analyzer asked for it (needsPrecise). */
   precise?: PreciseFrame | null;

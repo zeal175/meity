@@ -7,7 +7,7 @@ import { createHeight } from "./height";
 import { createMedicineBall } from "./medball";
 import { createShuttle } from "./shuttle";
 import { createSitReach } from "./sitreach";
-import { chooseLyingPerson, createSitUps } from "./situps";
+import { chooseLyingPerson, createSitUps, lyingScore } from "./situps";
 import { createSprint } from "./sprint";
 import type { Analyzer } from "./types";
 import { createVerticalJump } from "./vjump";
@@ -33,7 +33,14 @@ export interface CapturePlan {
   /** countdown: 3-2-1-GO starts the attempt. armed: the analyzer waits for the athlete to move. */
   start: "countdown" | "armed";
   /** null: no pose model at all (the runner is too small at sprint distances; motion only). */
-  pose: { numPoses: number; choose: (poses: Pose[]) => number; minCutoff?: number; beta?: number } | null;
+  pose: {
+    numPoses: number;
+    choose: (poses: Pose[]) => number;
+    /** Athlete-likeness per pose; lets the tracker move off a wrong first pick (see PersonTracker). */
+    prefer?: (pose: Pose) => number;
+    minCutoff?: number;
+    beta?: number;
+  } | null;
   motion: boolean;
   /** Phone must be level (height, vertical jump). */
   level: boolean;
@@ -239,7 +246,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     diagram: "situp",
     calibration: [],
     start: "countdown",
-    pose: { numPoses: 2, choose: chooseLyingPerson, minCutoff: 2.2, beta: 0.7 },
+    pose: { numPoses: 2, choose: chooseLyingPerson, prefer: lyingScore, minCutoff: 2.2, beta: 0.7 },
     motion: false,
     level: false,
     fps: 30,

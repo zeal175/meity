@@ -25,6 +25,8 @@ export interface PoseEngineOptions {
   minDetection?: number;
   minPresence?: number;
   minTracking?: number;
+  /** Separate instance name, for a second VIDEO engine with the same settings (VIDEO graphs keep per-stream state). */
+  slot?: string;
 }
 
 export interface PoseDetection {
@@ -77,6 +79,7 @@ function keyOf(options: PoseEngineOptions): string {
     options.numPoses ?? 1,
     options.segmentation ? "mask" : "nomask",
     options.preferCpu ? "cpu" : "gpu",
+    options.slot ?? "",
   ].join("|");
 }
 

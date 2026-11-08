@@ -33,6 +33,12 @@ export const SITUP = {
   downDeg: 20,
   /** Elevation that starts a new sit-up from the mat. */
   riseDeg: 30,
+  /**
+   * The back must be seen down in at least two frames this far apart before a sit-up can start,
+   * so one or two stray frames (a model glitch, a handover between people) cannot count as the
+   * start position. A real bottom lasts well over 150 ms even in fast sit-ups.
+   */
+  downHoldMs: 60,
   /** The elbow–knee touch only counts with the torso at least this far up. */
   topMinDeg: 45,
   /** Elbow–knee distance, in torso lengths, that counts as touching. */
@@ -59,6 +65,8 @@ export const SITUP = {
   kneeMaxDeg: 100,
   /** Hip angle (shoulder–hip–knee) above this looks like lying in the start position. */
   lyingHipDeg: 108,
+  /** …with the torso within ~37° of level in the picture (horizontal share of its length). */
+  lyingLevel: 0.8,
 } as const;
 
 export interface SitUpOptions {
@@ -85,6 +93,8 @@ export interface SitUpMetrics {
   elbowH: number | null;
   knee: number | null;
   hip: number;
+  /** Looks like the start position: hip open and torso near level. */
+  lying: boolean;
   vis: number;
   /** Shoulder separation / L when both shoulders are clear (large = not a side view). */
   spread: number | null;
@@ -105,16 +115,21 @@ interface Rep {
   judged: boolean;
 }
 
+/** How flat the torso lies in the picture: 0 upright … 1 lying (its horizontal share). */
+export function lyingScore(pose: Pose): number {
+  const k = pose.kp;
+  const s = { x: (k[11].x + k[12].x) / 2, y: (k[11].y + k[12].y) / 2 };
+  const h = { x: (k[23].x + k[24].x) / 2, y: (k[23].y + k[24].y) / 2 };
+  const t = sub(s, h);
+  return len(t) > 0 ? Math.abs(t.x) / len(t) : 0;
+}
+
 /** Among several people, the athlete is the one lying down (the partner kneels upright). */
 export function chooseLyingPerson(poses: Pose[]): number {
   let best = 0;
   let bestScore = -Infinity;
   poses.forEach((pose, i) => {
-    const k = pose.kp;
-    const s = { x: (k[11].x + k[12].x) / 2, y: (k[11].y + k[12].y) / 2 };
-    const h = { x: (k[23].x + k[24].x) / 2, y: (k[23].y + k[24].y) / 2 };
-    const t = sub(s, h);
-    const horizontal = len(t) > 0 ? Math.abs(t.x) / len(t) : 0;
+    const horizontal = lyingScore(pose);
     const box = poseBox(pose);
     const size = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
     const score = horizontal * 2 + Math.log(Math.max(1, size)) * 0.3;
@@ -144,6 +159,13 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
   let last: SitUpMetrics | null = null;
   let joints: { S: Vec; H: Vec; K: Vec; E: Vec | null } | null = null;
   let lastTracked = false;
+  let athleteId: number | null = null;
+  /** The athlete reached the start position (back down) at least once during the attempt. */
+  let downSeen = false;
+  /** Frames with the back down in the current stretch at the bottom, and their time span. */
+  let lowFrames = 0;
+  let lowFirst = 0;
+  let lowLast = 0;
   let cue: Cue | null = null;
   const events: TestEvent[] = [];
   const pending: TestEvent[] = [];
@@ -196,13 +218,18 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     const torso = sub(S, H);
     const thigh = sub(K, H);
     const hip = angleAt(S, H, K);
-    const lyingLike = hip >= SITUP.lyingHipDeg;
+    // A straight hip alone also fits a partner kneeling upright; lying also means the torso is
+    // near level in the picture (the phone is at mat height, so the mat is level too).
+    const lyingLike = hip >= SITUP.lyingHipDeg && Math.abs(torso.x) >= SITUP.lyingLevel * len(torso);
     // Learn the mat axis from the start position; keep learning after GO only if it never lay down.
     if ((!frozen || !refs) && lyingLike && len(torso) > 8) {
       refSamples.push({ u: unit(torso), L: len(torso), kneeUp: unit(thigh) });
       if (refSamples.length > 60) refSamples.shift();
     }
-    const r = refs ?? buildRefs() ?? refsFrom(unit(torso), Math.max(8, len(torso)), unit(thigh));
+    // Until a lying frame has been seen, take the mat as level and "up" as up in the picture
+    // (phone at mat height). Using the torso itself as the axis read every pose as flat on the
+    // mat, and taking "up" from the thigh read a kneeling partner's upright back as lying.
+    const r = refs ?? buildRefs() ?? { u: { x: torso.x < 0 ? -1 : 1, y: 0 }, n: { x: 0, y: -1 }, L: Math.max(8, len(torso)) };
     const theta = (Math.atan2(dot(torso, r.n), dot(torso, r.u)) * 180) / Math.PI;
     const E = j.elbow;
     const elbowSeen = seen(E, 0.3);
@@ -225,7 +252,23 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     const spread = seen(ls, 0.65) && seen(rs, 0.65) ? dist(ls, rs) / r.L : null;
     const vis = Math.min(S.v, H.v, K.v, elbowSeen ? E.v : 0.3);
     joints = { S, H, K, E: elbowSeen ? E : null };
-    return { m: { theta, ek, passed, handOff, elbowH, knee, hip, vis, spread }, S, H, K };
+    return { m: { theta, ek, passed, handOff, elbowH, knee, hip, lying: lyingLike, vis, spread }, S, H, K };
+  }
+
+  function resetLow(): void {
+    lowFrames = 0;
+  }
+
+  function noteLow(t: number, m: SitUpMetrics): void {
+    if (m.theta > SITUP.downDeg) return;
+    if (lowFrames === 0) lowFirst = t;
+    lowFrames += 1;
+    lowLast = t;
+  }
+
+  /** The start position was really there, not a stray frame or two. */
+  function downConfirmed(): boolean {
+    return lowFrames >= 2 && lowLast - lowFirst >= SITUP.downHoldMs;
   }
 
   function startRep(t: number, theta: number): void {
@@ -264,14 +307,25 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     if (phase === "wait") {
       if (m.theta <= SITUP.downDeg) {
         phase = "down";
+        resetLow();
+        noteLow(t, m);
         bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
       }
       return;
     }
     if (phase === "down") {
+      noteLow(t, m);
+      if (downConfirmed()) downSeen = true;
       if (m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio) bottomElbowOnMat = true;
       if (m.knee != null && kneeAtBottom.length < 400) kneeAtBottom.push(m.knee);
-      if (m.theta >= SITUP.riseDeg) startRep(t, m.theta);
+      if (m.theta >= SITUP.riseDeg) {
+        if (downConfirmed()) startRep(t, m.theta);
+        else {
+          // A glitch, not the start position: wait for the back to really come down.
+          phase = "wait";
+          resetLow();
+        }
+      }
       return;
     }
     // phase === "up"
@@ -309,6 +363,8 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
       }
       rep = null;
       phase = "down";
+      resetLow();
+      noteLow(t, m);
       bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
     }
   }
@@ -323,7 +379,9 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
       endT = t + options.windowMs;
       frozen = true;
       refs = buildRefs();
+      // Lying at GO: the stretch at the bottom before it counts as the start position.
       phase = last && last.theta <= SITUP.riseDeg ? "down" : "wait";
+      if (phase === "wait") resetLow();
       bottomElbowOnMat = true;
       lostRun = 0;
     },
@@ -336,7 +394,26 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
         return;
       }
       const pose = frame.athlete;
+      // The tracker moved to another person (usually from the partner to the athlete): what was
+      // learnt about the old one (mat axis, near side, a sit-up in progress) does not apply.
+      if (pose && frame.athleteId != null && frame.athleteId !== athleteId) {
+        if (athleteId != null) {
+          refSamples.length = 0;
+          refs = null;
+          lock.reset();
+          rep = null;
+          phase = "wait";
+          last = null;
+          resetLow();
+        }
+        athleteId = frame.athleteId;
+      }
       const measured = pose ? measure(pose, t) : null;
+      // Before GO, keep track of how long the athlete has been lying in the start position.
+      if (startT == null && measured) {
+        if (measured.m.theta >= SITUP.riseDeg) resetLow();
+        else noteLow(t, measured.m);
+      }
       if (startT != null && t >= startT) {
         totalFrames += 1;
         if (frozen && !refs && refSamples.length >= 5) refs = buildRefs();
@@ -381,7 +458,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
           label: "Side view",
           ok: !lastTracked || !m ? null : m.spread == null ? true : m.spread <= 0.45,
         },
-        { id: "lying", label: "Lying back", ok: !lastTracked || !m ? null : m.hip >= SITUP.lyingHipDeg },
+        { id: "lying", label: "Lying back", ok: !lastTracked || !m ? null : m.lying },
         {
           id: "knees",
           label: "Knees bent",
@@ -428,6 +505,16 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
           events,
         );
       }
+      const foulCount = Object.values(fouls).reduce((a, b) => a + b, 0);
+      if (!downSeen && count === 0 && foulCount === 0) {
+        // Usually the partner was tracked instead of the athlete, or the athlete never lay back.
+        return recaptureOutcome(
+          "The athlete was never seen lying back. Put the phone side-on at mat height, 2–3 m away, with the athlete's whole body in view.",
+          SITUP_MODEL,
+          durationMs,
+          events,
+        );
+      }
       const seconds = Math.max(1, durationMs / 1000);
       const fps = totalFrames / seconds;
       const meanVis = trackedFrames ? visSum / trackedFrames : 0;
@@ -444,7 +531,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
       if (!sideOk) notes.push("The camera was not side-on for much of the attempt.");
       if (kneeMedian != null && kneeMedian > SITUP.kneeMaxDeg) notes.push(`Knees were about ${Math.round(kneeMedian)}° (handbook: under 90°).`);
       if (fps < 10) notes.push(`Tracking ran at ${fps.toFixed(0)} frames a second; quick sit-ups may be missed.`);
-      const foulTotal = Object.values(fouls).reduce((a, b) => a + b, 0);
+      const foulTotal = foulCount;
       const stoppedEarly = durationMs + 500 < options.windowMs;
       const secs = Math.round(durationMs / 1000);
       const sentences = [

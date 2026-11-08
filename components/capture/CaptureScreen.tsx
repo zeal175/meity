@@ -18,6 +18,7 @@ import { AthletePipeline } from "@/lib/vision/pipeline";
 import { getPoseEngine, type PoseEngine } from "@/lib/vision/runtime";
 import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
+import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
 import { SetupDiagram } from "./Diagrams";
 import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
 
@@ -115,6 +116,9 @@ export function CaptureScreen({
   const preciseRef = useRef<PoseEngine | null>(null);
   const preciseBusyRef = useRef(false);
   const pipelineRef = useRef<AthletePipeline | null>(null);
+  const zoomRef = useRef<ZoomAssist | null>(null);
+  const zoomEnginesRef = useRef<ZoomEngines | null>(null);
+  const tickNoRef = useRef(0);
   const motionRef = useRef<MotionSensor | null>(null);
   const analyzerRef = useRef<Analyzer | null>(null);
   const stageStateRef = useRef<Stage>("opening");
@@ -272,7 +276,14 @@ export function CaptureScreen({
   useEffect(() => {
     if (!plan.pose) return;
     let cancelled = false;
-    pipelineRef.current = new AthletePipeline(plan.pose.choose, { minCutoff: plan.pose.minCutoff, beta: plan.pose.beta });
+    pipelineRef.current = new AthletePipeline(
+      plan.pose.choose,
+      { minCutoff: plan.pose.minCutoff, beta: plan.pose.beta },
+      { prefer: plan.pose.prefer },
+    );
+    const prefer = plan.pose.prefer;
+    zoomRef.current = prefer ? new ZoomAssist(prefer) : null;
+    zoomEnginesRef.current = null;
     getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: plan.pose.numPoses, preferCpu: profile.preferCpu })
       .then((engine) => {
         if (cancelled) return;
@@ -282,9 +293,22 @@ export function CaptureScreen({
       .catch(() => {
         if (!cancelled) setModelState("failed");
       });
+    // Tests that prefer a pose (sit-ups: lying) also get a closer look for an athlete the
+    // full-frame detector misses. Optional: without it the full-frame engine works alone.
+    if (prefer) {
+      Promise.all([
+        getPoseEngine({ model: "lite", mode: "IMAGE", numPoses: 2, preferCpu: profile.preferCpu }),
+        getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: 2, preferCpu: profile.preferCpu, slot: "zoom" }),
+      ])
+        .then(([search, follow]) => {
+          if (!cancelled) zoomEnginesRef.current = { search, follow };
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
       engineRef.current = null;
+      zoomEnginesRef.current = null;
     };
   }, [plan, profile.preferCpu]);
 
@@ -443,20 +467,36 @@ export function CaptureScreen({
     frames.push(now);
     while (frames.length && now - frames[0] > 2000) frames.shift();
 
-    // Pose
+    // Pose. While the zoom follows the athlete in a crop, the full frame (the partner, a
+    // second athlete) is checked every third frame to keep the cost near one inference.
     let poses: Pose[] = [];
+    let inferMs = 0;
     const engine = engineRef.current;
-    if (engine && plan.pose) {
+    const zoom = zoomRef.current;
+    const tickNo = ++tickNoRef.current;
+    if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
       try {
         const result = engine.detect(video, tick.width, tick.height, tick.t);
         poses = result.poses;
-        inferRef.current.push(result.inferenceMs);
-        if (inferRef.current.length > 30) inferRef.current.shift();
+        inferMs += result.inferenceMs;
       } catch {
         poses = [];
       }
     }
-    const tracked = pipelineRef.current?.process(poses, tick.t) ?? { athlete: null, raw: null, others: poses };
+    const zoomEngines = zoomEnginesRef.current;
+    if (zoom && zoomEngines && engine) {
+      try {
+        poses = zoom.step(video, tick.width, tick.height, tick.t, poses, zoomEngines);
+        inferMs += zoom.lastMs;
+      } catch {
+        // The full-frame poses stand on their own.
+      }
+    }
+    if (inferMs) {
+      inferRef.current.push(inferMs);
+      if (inferRef.current.length > 30) inferRef.current.shift();
+    }
+    const tracked = pipelineRef.current?.process(poses, tick.t) ?? { athlete: null, raw: null, others: poses, athleteId: null };
     trackedRef.current = { athlete: tracked.athlete, others: tracked.others };
 
     let motion: MotionSample | null = null;
@@ -492,6 +532,7 @@ export function CaptureScreen({
         athlete: tracked.athlete,
         raw: tracked.raw,
         others: tracked.others,
+        athleteId: tracked.athleteId,
         motion,
         precise,
         level: source === "camera" && tiltNow.available ? { pitch: tiltNow.pitch, roll: tiltNow.roll } : null,
@@ -752,6 +793,7 @@ export function CaptureScreen({
     video.currentTime = target;
     setPosition(target);
     pipelineRef.current?.reset();
+    zoomRef.current?.reset();
     buildAnalyzer();
   }
 

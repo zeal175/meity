@@ -1,10 +1,12 @@
-import { bodyScale, PersonTracker, PoseSmoother } from "./filters";
+import { bodyScale, PersonTracker, PoseSmoother, type TrackerOptions } from "./filters";
 import type { Pose } from "./types";
 
 export interface TrackedFrame {
   athlete: Pose | null;
   raw: Pose | null;
   others: Pose[];
+  /** The person being followed; a change means the tracker moved to someone else. */
+  athleteId: number | null;
 }
 
 /**
@@ -14,23 +16,34 @@ export interface TrackedFrame {
 export class AthletePipeline {
   private tracker: PersonTracker;
   private smoother: PoseSmoother;
+  private lastId: number | null = null;
 
-  constructor(choose: (poses: Pose[]) => number, smoothing: { minCutoff?: number; beta?: number } = {}) {
-    this.tracker = new PersonTracker(choose);
+  constructor(
+    choose: (poses: Pose[]) => number,
+    smoothing: { minCutoff?: number; beta?: number } = {},
+    tracking: TrackerOptions = {},
+  ) {
+    this.tracker = new PersonTracker(choose, tracking);
     this.smoother = new PoseSmoother(smoothing.minCutoff ?? 1.6, smoothing.beta ?? 0.6);
   }
 
   reset(): void {
     this.tracker.reset();
     this.smoother.reset();
+    this.lastId = null;
   }
 
   process(poses: Pose[], t: number): TrackedFrame {
     const picked = this.tracker.select(poses, t);
-    if (!picked) return { athlete: null, raw: null, others: poses };
+    if (!picked) return { athlete: null, raw: null, others: poses, athleteId: this.tracker.athleteId };
+    // Never blend two different people's joints.
+    if (picked.id !== this.lastId) {
+      this.smoother.reset();
+      this.lastId = picked.id;
+    }
     const others = poses.filter((_, i) => i !== picked.index);
     const athlete = this.smoother.apply(picked.pose, t, bodyScale(picked.pose));
-    return { athlete, raw: picked.pose, others };
+    return { athlete, raw: picked.pose, others, athleteId: picked.id };
   }
 }
 

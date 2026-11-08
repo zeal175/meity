@@ -4,12 +4,15 @@ import { createHeight } from "../lib/tests/height";
 import { createMedicineBall } from "../lib/tests/medball";
 import { createShuttle } from "../lib/tests/shuttle";
 import { createSitReach } from "../lib/tests/sitreach";
-import { chooseLyingPerson, createSitUps } from "../lib/tests/situps";
+import { chooseLyingPerson, createSitUps, lyingScore } from "../lib/tests/situps";
 import { createSprint } from "../lib/tests/sprint";
 import type { Analyzer, Outcome } from "../lib/tests/types";
 import { createVerticalJump, fitApex } from "../lib/tests/vjump";
+import { poseCentre } from "../lib/vision/filters";
 import { AthletePipeline, chooseLargest } from "../lib/vision/pipeline";
+import type { PoseEngine } from "../lib/vision/runtime";
 import type { Pose } from "../lib/vision/types";
+import { searchSquares, squareAround, ZoomAssist, type Square } from "../lib/vision/zoom";
 import {
   simBroadJump,
   simHeight,
@@ -38,9 +41,10 @@ function run(
   frames: SimFrame[],
   goT: number,
   choose: (poses: Pose[]) => number,
-  opts: { partnerFirst?: boolean; dropEvery?: number } = {},
+  opts: { partnerFirst?: boolean; dropEvery?: number; hideAthleteUntil?: number; hideAthleteAlways?: boolean } = {},
 ): Outcome {
-  const pipeline = new AthletePipeline(choose);
+  // Same tracker settings as the sit-up capture plan.
+  const pipeline = new AthletePipeline(choose, {}, { prefer: lyingScore });
   let started = false;
   let lastT = 0;
   frames.forEach((frame, i) => {
@@ -51,14 +55,30 @@ function run(
     lastT = frame.t;
     if (analyzer.finished) return;
     if (opts.dropEvery && i % opts.dropEvery === 0) return;
-    const poses = frame.partner ? (opts.partnerFirst ? [frame.partner, frame.pose] : [frame.pose, frame.partner]) : [frame.pose];
+    // The model sometimes finds only the upright partner while the athlete lies flat.
+    const hidden = opts.hideAthleteAlways || (opts.hideAthleteUntil != null && frame.t < opts.hideAthleteUntil);
+    const poses = hidden && frame.partner
+      ? [frame.partner]
+      : frame.partner
+        ? opts.partnerFirst
+          ? [frame.partner, frame.pose]
+          : [frame.pose, frame.partner]
+        : [frame.pose];
     const tracked = pipeline.process(poses, frame.t);
-    analyzer.push({ t: frame.t, width: 1280, height: 720, athlete: tracked.athlete, raw: tracked.raw, others: tracked.others });
+    analyzer.push({
+      t: frame.t,
+      width: 1280,
+      height: 720,
+      athlete: tracked.athlete,
+      raw: tracked.raw,
+      others: tracked.others,
+      athleteId: tracked.athleteId,
+    });
   });
   return analyzer.finish(lastT);
 }
 
-function sitUps(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {}, windowMs = 45000, runOpts = {}) {
+function sitUps(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {}, windowMs = 45000, runOpts: Parameters<typeof run>[4] = {}) {
   const s = simulateSitUps(reps, sim);
   const outcome = run(createSitUps({ windowMs }), s.frames, s.goT, chooseLyingPerson, runOpts);
   return { outcome, sim: s };
@@ -132,6 +152,115 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
   assert(outcome.durationMs <= 5000, "duration is capped at the window");
 }
 
+// 9b. The first two frames show the athlete lying, then they are sitting up (a model still
+//     settling on a new stream, or a glitch): not a sit-up. Only the real sit-ups after it count.
+{
+  const s = simulateSitUps(good(4), { fps: 25, seed: 21 });
+  const top = s.frames.find((f) => f.t >= s.goT + s.tops[0])!.pose;
+  const lying = s.frames[0].pose;
+  const frames: SimFrame[] = [
+    { t: 0, pose: lying },
+    { t: 40, pose: lying },
+  ];
+  let t = 80;
+  for (let k = 0; k < 15; k++, t += 40) frames.push({ t, pose: top });
+  for (const f of s.frames) frames.push({ t: t + f.t, pose: f.pose });
+  const outcome = run(createSitUps({ windowMs: 45000 }), frames, 0, chooseLyingPerson);
+  assert(outcome.value === 4, `a two-frame glitch is not a start position: expected 4, got ${outcome.value} ${JSON.stringify(outcome.events.map((e) => e.label))}`);
+}
+
+// 8b. Real-video case: only the upright partner is found for the first seconds, so the tracker
+//     locks onto her. Once the athlete is found the lock must move, and the sit-ups count.
+{
+  const s = simulateSitUps(good(10), { partner: true, seed: 9 });
+  const hideUntil = s.goT + 2500;
+  const outcome = run(createSitUps({ windowMs: 45000 }), s.frames, s.goT, chooseLyingPerson, { hideAthleteUntil: hideUntil });
+  const after = s.tops.filter((t) => t > hideUntil + 1500).length;
+  assert(
+    outcome.value != null && outcome.value >= after && outcome.value <= 10,
+    `athlete found after the partner: expected at least ${after} of 10, got ${outcome.value} ${JSON.stringify(outcome.events)}`,
+  );
+}
+
+// 8f. The model misses the athlete for a frame while the partner is in view: the athlete's track
+//     must stay empty for that frame, not take the partner (whose hips are a body length away).
+{
+  const s = simulateSitUps(good(2), { partner: true, seed: 6 });
+  const pipeline = new AthletePipeline(chooseLyingPerson, {}, { prefer: lyingScore });
+  let id: number | null = null;
+  for (const f of s.frames.slice(0, 40)) id = pipeline.process([f.pose, f.partner!], f.t).athleteId;
+  const f = s.frames[40];
+  const gap = pipeline.process([f.partner!], f.t);
+  assert(gap.athlete == null && gap.athleteId === id, `a frame without the athlete must not hand the partner over (got ${gap.athlete ? "a pose" : "none"})`);
+  const g = s.frames[41];
+  const back = pipeline.process([g.pose, g.partner!], g.t);
+  assert(back.athleteId === id && back.raw === g.pose, "the athlete is picked up again on the next frame");
+}
+
+// 8c. Only the partner is ever found: ask for a retake instead of reporting 0 sit-ups.
+{
+  const s = simulateSitUps(good(6), { partner: true, seed: 4 });
+  const outcome = run(createSitUps({ windowMs: 45000 }), s.frames, s.goT, chooseLyingPerson, { hideAthleteAlways: true });
+  assert(outcome.validity === "recapture", `partner-only attempt should ask for a retake, got ${outcome.validity} ${outcome.value}`);
+}
+
+// 8d. Real-video case: the full-frame detector never finds the small athlete lying side-on, only
+//     the partner. The zoom finds the athlete in a crop and follows them, so every sit-up counts.
+//     8e: when the full frame already shows the athlete lying, the zoom never runs.
+{
+  const squares = searchSquares(1280, 720);
+  assert(squares.length === 3 && squares.every((q) => q.s === 720 && q.y === 0), `landscape search squares: ${JSON.stringify(squares)}`);
+  assert(searchSquares(720, 1280).length === 3 && searchSquares(720, 720).length === 4, "portrait and square frames are covered too");
+  const sq = squareAround({ x0: 1100, y0: 400, x1: 1260, y1: 560 }, 1280, 720);
+  assert(sq.x + sq.s <= 1280 && sq.y + sq.s <= 720 && sq.x <= 1100 && sq.s >= 256, `follow square stays in the frame: ${JSON.stringify(sq)}`);
+
+  const zoomRun = (fullFrameSeesAthlete: boolean) => {
+    const s = simulateSitUps(good(10), { partner: true, seed: 12, setupMs: 3000 });
+    let current: Pose | null = null;
+    let calls = 0;
+    const inside = (pose: Pose, q: Square) => {
+      const c = poseCentre(pose);
+      return c.x >= q.x && c.x <= q.x + q.s && c.y >= q.y && c.y <= q.y + q.s;
+    };
+    const fake = (mode: "IMAGE" | "VIDEO"): PoseEngine => ({
+      model: "lite",
+      mode,
+      delegate: "CPU",
+      detect(image, width) {
+        calls++;
+        const q = (image as unknown as { square: Square }).square;
+        const k = width / q.s;
+        const poses = current && inside(current, q) ? [{ kp: current.kp.map((p) => ({ ...p, x: (p.x - q.x) * k, y: (p.y - q.y) * k })) }] : [];
+        return { poses, masks: [], inferenceMs: 1 };
+      },
+      close() {},
+    });
+    const zoom = new ZoomAssist(lyingScore, {}, (_source, square) => ({ square }) as unknown as TexImageSource);
+    const engines = { search: fake("IMAGE"), follow: fake("VIDEO") };
+    const analyzer = createSitUps({ windowMs: 45000 });
+    const pipeline = new AthletePipeline(chooseLyingPerson, {}, { prefer: lyingScore });
+    let started = false;
+    let lastT = 0;
+    for (const frame of s.frames) {
+      if (!started && frame.t >= s.goT) {
+        analyzer.start(s.goT);
+        started = true;
+      }
+      lastT = frame.t;
+      current = frame.pose;
+      const full = fullFrameSeesAthlete ? [frame.pose, frame.partner!] : [frame.partner!];
+      const poses = zoom.step(null as unknown as CanvasImageSource, 1280, 720, frame.t, full, engines);
+      const tracked = pipeline.process(poses, frame.t);
+      analyzer.push({ t: frame.t, width: 1280, height: 720, athlete: tracked.athlete, raw: tracked.raw, others: tracked.others, athleteId: tracked.athleteId });
+    }
+    return { outcome: analyzer.finish(lastT), calls };
+  };
+  const missed = zoomRun(false);
+  assert(missed.outcome.value === 10, `zoom should find the athlete the full frame misses: expected 10, got ${missed.outcome.value} ${missed.outcome.validity} ${JSON.stringify(missed.outcome.events.map((e) => e.label))}`);
+  const seen = zoomRun(true);
+  assert(seen.outcome.value === 10 && seen.calls === 0, `athlete in the full frame: no zoom needed (calls ${seen.calls}), count ${seen.outcome.value}`);
+}
+
 // 10. Athlete leaves the frame for most of the attempt: recapture.
 {
   const s = simulateSitUps(good(10));
@@ -154,7 +283,7 @@ function simulate(analyzer: Analyzer, sim: Sim, choose: (poses: Pose[]) => numbe
     }
     lastT = step.t;
     if (analyzer.finished) break;
-    const tracked = step.poses.length ? pipeline.process(step.poses, step.t) : { athlete: null, raw: null, others: [] };
+    const tracked = step.poses.length ? pipeline.process(step.poses, step.t) : { athlete: null, raw: null, others: [], athleteId: null };
     const precise = analyzer.needsPrecise?.(step.t) && step.precise ? step.precise() : null;
     analyzer.push({
       t: step.t,
