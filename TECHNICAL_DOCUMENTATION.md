@@ -188,7 +188,7 @@ and there is no server. Routes take query parameters so the export stays static:
 
 1. **Domain checks.** Ages and handbook variants, protocol attempts and precision, parsing, BMI,
    consent, storage shape, report-card standing and bands, device classes, and translations.
-2. **Analyzer checks.** 34 synthetic scenarios across all camera tests, with tolerances listed in
+2. **Analyzer checks.** 42 synthetic scenarios across all camera tests, with tolerances listed in
    `TEST_BATTERY_STATUS.md`.
 3. **Hindi coverage.**
 

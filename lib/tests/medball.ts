@@ -402,7 +402,7 @@ export function createMedicineBall(options: { calibration: Calibration; ballKg: 
         return recaptureOutcome(
           releaseT == null
             ? "No throw was seen. Keep the athlete and the landing area in the picture."
-            : "The ball was not followed to the ground. Film against a plain background, or enter the distance by hand.",
+            : "The ball was lost before it landed. Move the phone back so the whole flight is in the picture, against a plain background if possible, or enter the distance by hand.",
           MEDBALL_MODEL,
           duration,
           events,

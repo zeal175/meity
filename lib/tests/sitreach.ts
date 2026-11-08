@@ -46,6 +46,8 @@ interface Hold {
   end: number;
   value: number;
   maskReads: number;
+  /** Full-model frames looked at during the hold, whether or not the fingertips were found. */
+  maskTries: number;
   kneeMin: number | null;
   spread: number | null;
 }
@@ -59,6 +61,7 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
   let lastSeen = -Infinity;
   const samples: Sample[] = [];
   const preciseReads: Array<{ t: number; cm: number; tip: Vec }> = [];
+  const preciseTries: number[] = [];
   let best: Hold | null = null;
   let current: Hold | null = null;
   let peakCm = -Infinity;
@@ -131,6 +134,7 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
     // The knee over the hold: its 10th percentile, so one bad frame does not void the attempt.
     const kneeMin = knees.length ? quantile(knees, 0.1) : null;
     const masked = preciseReads.filter((r) => r.t >= from && r.t <= t);
+    const tries = preciseTries.filter((at) => at >= from && at <= t).length;
     const lite = summarise(window.map((s) => s.cm))!;
     const fromMask = masked.length >= 3 ? summarise(masked.map((r) => r.cm)) : null;
     return {
@@ -138,6 +142,7 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
       end: t,
       value: fromMask ? fromMask.median : lite.median,
       maskReads: masked.length,
+      maskTries: tries,
       kneeMin,
       spread: fromMask ? fromMask.spread : lite.spread,
     };
@@ -166,6 +171,8 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
 
       if (frame.precise?.pose && frame.precise.mask) {
         lastPrecise = frame.t;
+        preciseTries.push(frame.t);
+        while (preciseTries.length && frame.t - preciseTries[0] > 6000) preciseTries.shift();
         const tip = maskTip(frame.precise.pose, frame.precise.mask, frame.width, frame.height);
         if (tip) preciseReads.push({ t: frame.t, cm: scale.valueAt(tip), tip });
       }
@@ -177,7 +184,7 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
         const kneeOk = h.kneeMin == null || h.kneeMin >= REACH.kneeMinDeg;
         const better = !best || (kneeOk && (best.kneeMin != null && best.kneeMin < REACH.kneeMinDeg ? true : h.value > best.value));
         if (better) {
-          best = { ...current, value: h.value, maskReads: h.maskReads, kneeMin: h.kneeMin, spread: h.spread };
+          best = { ...current, value: h.value, maskReads: h.maskReads, maskTries: h.maskTries, kneeMin: h.kneeMin, spread: h.spread };
           const read = preciseReads.filter((r) => r.t >= h.start && r.t <= h.end);
           const mid = read[Math.floor(read.length / 2)];
           if (mid) {
@@ -255,9 +262,13 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
       const b: Hold = best;
       const kneeOk = b.kneeMin == null || b.kneeMin >= REACH.kneeMinDeg;
       const usedMask = b.maskReads >= 3;
+      // The full model looked at the hand during the hold and never found where the fingers end:
+      // the hands are on the feet or the fingers are curled, so the hand-length estimate is a guess.
+      const tipsUnclear = !usedMask && b.maskTries >= 3 && b.maskReads <= b.maskTries * 0.25;
       let score = 100;
       score *= clamp(seenFrames / Math.max(1, frames), 0.4, 1);
       if (!usedMask) score *= 0.72;
+      if (tipsUnclear) score *= 0.6;
       if (b.spread != null && b.spread > 1.2) score *= 0.8;
       if (!options.heightCm && !usedMask) score *= 0.85;
       if (b.kneeMin == null) score *= 0.85;
@@ -270,6 +281,9 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
           usedMask
             ? `Furthest point held for ${((b.end - b.start) / 1000).toFixed(1)} s, read from the hand outline in ${b.maskReads} frames.`
             : `Furthest point held for ${((b.end - b.start) / 1000).toFixed(1)} s, read from the hand landmarks.`,
+          ...(tipsUnclear
+            ? ["The fingertips could not be told apart from the feet. Keep the palms flat on the tape with the fingers straight, and reach along the tape rather than holding the feet."]
+            : []),
           ...(bounced ? ["The hands went further for a moment without holding it; only the held point counts."] : []),
           ...(!options.heightCm && !usedMask ? ["Measure height first for a better fingertip estimate."] : []),
         ].join(" "),
@@ -279,6 +293,7 @@ export function createSitReach(options: { calibration: Calibration; heightCm: nu
         details: {
           holdMs: Math.round(b.end - b.start),
           maskFrames: b.maskReads,
+          maskTries: b.maskTries,
           kneeMinDeg: b.kneeMin == null ? null : Math.round(b.kneeMin),
           peakCm: Number.isFinite(peakCm) ? Math.round(peakCm * 10) / 10 : null,
           spreadCm: b.spread == null ? null : Math.round(b.spread * 10) / 10,

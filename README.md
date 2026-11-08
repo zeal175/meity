@@ -53,8 +53,10 @@ Android and iOS builds are covered in [docs/mobile-build.md](./docs/mobile-build
 ## Status and limits
 
 - **Accuracy figures come from synthetic landmark sequences, not from athletes.** They are produced
-  by `scripts/check-analyzers.ts`, and real-video validation is still to be done. See
-  [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md) for each test's result and its limits.
+  by `scripts/check-analyzers.ts`. Public clips were also run through the analyzers to check
+  counting, fouls, tracking and refusals on real footage. None had hand-measured results, so field
+  accuracy is still to be shown. See [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md) for each
+  test's result and its limits.
 - **BMI category.** Ages 5–19 use the WHO 2007 BMI-for-age reference, bundled from WHO's own
   tables in `lib/who-bmi.ts`, so it works offline. Adults use the Indian cut-offs of 23 and 25.
 - **Percentiles are local.** The handbook publishes no norm tables. A percentile appears once 10

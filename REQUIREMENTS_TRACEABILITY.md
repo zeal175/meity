@@ -42,4 +42,4 @@ Where the two disagree, the handbook is followed:
 | Android APK | `android/` with the `Station` plugin and permissions | Implemented |
 | iOS build | `ios/` with the plugin in `SceneDelegate.swift` | Written, not compiled (no Mac) |
 | APAAR, Aadhaar or NSRS login, backend sync, district dashboards | None | Not in this build |
-| Accuracy validation on real athletes | None yet | Not in this build. Needs consented recordings with hand-measured ground truth. |
+| Accuracy validation on real athletes | Behaviour checked on 12 public clips (see `TEST_BATTERY_STATUS.md`, Real-video checks): counts, fouls, tracking and refusals | Partly. No clip had hand-measured results, so accuracy in cm and seconds still needs consented recordings filmed to the handbook. |

@@ -34,6 +34,12 @@ export const VJUMP = {
   elbowMinDeg: 150,
   /** Heel above the toe by more than this (cm) is up on the toes. */
   heelUpCm: 4,
+  /**
+   * The heel is judged only on a foot seen side-on: heel to toe across the picture at least this
+   * share of the shank (knee to ankle). Side-on, MediaPipe's heel and toe points span about 0.44 of
+   * the shank (0.41–0.48 on real profile clips).
+   */
+  sideOnFootPerShank: 0.36,
   /** Lowest foot point above the floor line (cm) that means airborne. */
   takeoffCm: 2.5,
   /** Hip rise (cm) above standing that means airborne when the feet are hidden. */
@@ -48,6 +54,12 @@ export const VJUMP = {
   fitWindowMs: 130,
   gCm: 981,
   floorWindowMs: 1500,
+  /**
+   * Lowest foot point held within this band (cm) for this long: standing there, whatever the level.
+   * In flight the feet stay within 2.5 cm of the top for under 150 ms.
+   */
+  stillMs: 350,
+  stillBandCm: 2.5,
 } as const;
 
 interface TipSample {
@@ -109,6 +121,18 @@ export function fitApex(samples: Array<{ t: number; cm: number }>, windowMs: num
   return { t: top.t, cm: top.cm, n: 1, fitted: false };
 }
 
+/**
+ * Up on the toes: the heel clearly above the toe. Null unless the foot is seen side-on: a foot
+ * turned towards the camera is foreshortened, and its toe sits lower in the picture than its heel
+ * even when flat, because the floor rises away from the camera.
+ */
+export function heelUp(s: ReturnType<typeof sideOf>, pxPerCm: number): boolean | null {
+  if (!seen(s.heel, 0.45) || !seen(s.foot, 0.45) || !seen(s.knee, 0.3) || !seen(s.ankle, 0.3)) return null;
+  const shank = Math.hypot(s.knee.x - s.ankle.x, s.knee.y - s.ankle.y);
+  if (Math.abs(s.foot.x - s.heel.x) < VJUMP.sideOnFootPerShank * shank) return null;
+  return (s.foot.y - s.heel.y) / pxPerCm > VJUMP.heelUpCm;
+}
+
 type Phase = "reach" | "ready" | "air" | "landed";
 
 export function createVerticalJump(options: { calibration: Calibration; heightCm: number | null }): Analyzer {
@@ -127,6 +151,8 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
 
   const floor: Array<{ t: number; y: number }> = [];
   let floorY: number | null = null;
+  /** Lowest foot point over the last stillMs. */
+  const still: Array<{ t: number; y: number }> = [];
   let hipY: number | null = null;
   const ankles: Array<{ t: number; x: number }> = [];
   const sideHistory: Record<"left" | "right", Array<{ t: number; rise: number }>> = { left: [], right: [] };
@@ -163,6 +189,26 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
 
   function pxPerCm(): number {
     return scale ? scale.pxPerUnit(200) : 1;
+  }
+
+  /** The level the feet have stood still at for the last stillMs, or null while they move. */
+  function feetStill(t: number, lowY: number | null, ppc: number): number | null {
+    if (lowY == null) {
+      still.length = 0;
+      return null;
+    }
+    still.push({ t, y: lowY });
+    while (still.length && t - still[0].t > VJUMP.stillMs) still.shift();
+    if (still.length < 4 || t - still[0].t < VJUMP.stillMs * 0.85) return null;
+    const ys = still.map((s) => s.y);
+    return Math.max(...ys) - Math.min(...ys) <= VJUMP.stillBandCm * ppc ? median(ys) : null;
+  }
+
+  /** Floor line learned again from the still feet (they were turned or moved). */
+  function floorFromStill(level: number): void {
+    floor.length = 0;
+    floor.push(...still);
+    floorY = level;
   }
 
   /** The higher of the two hands' fingertips. Label swaps in a side view do not matter. */
@@ -218,7 +264,8 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
       const hipNow = hipPts.length ? hipPts.reduce((s, p) => s + p.y, 0) / hipPts.length : null;
       const anklePts = [k[27], k[28]].filter((p) => seen(p, 0.3));
       const ankleX = anklePts.length ? anklePts.reduce((s, p) => s + p.x, 0) / anklePts.length : null;
-      const feetRise = floorY != null && lowY != null ? (floorY - lowY) / ppc : null;
+      const level = phase === "landed" ? null : feetStill(t, lowY, ppc);
+      let feetRise = floorY != null && lowY != null ? (floorY - lowY) / ppc : null;
       const hipRise = hipY != null && hipNow != null ? (hipY - hipNow) / ppc : null;
       // Raw landmarks time the flight and find the apex; the smoothed ones read the still standing reach.
       const hand = highestTip(pose);
@@ -226,9 +273,13 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
       liveTip = hand?.tip ?? null;
       liveCm = hand ? scale.valueAt(hand.tip) : null;
 
-      // Floor line: lowest foot point while on the ground, before the jump.
+      // Floor line: lowest foot point while on the ground, before the jump. Feet standing still at
+      // another level were turned or moved (after the standing reach, say): learn it again there.
       if (phase === "reach" || phase === "ready") {
-        if (lowY != null && (feetRise == null || Math.abs(feetRise) < VJUMP.takeoffCm * 0.6)) {
+        if (level != null && floorY != null && Math.abs(level - floorY) > VJUMP.takeoffCm * 0.6 * ppc) {
+          floorFromStill(level);
+          feetRise = lowY != null ? (level - lowY) / ppc : null;
+        } else if (lowY != null && (feetRise == null || Math.abs(feetRise) < VJUMP.takeoffCm * 0.6)) {
           floor.push({ t, y: lowY });
           while (floor.length && t - floor[0].t > VJUMP.floorWindowMs) floor.shift();
           if (floor.length >= 5) floorY = median(floor.map((f) => f.y));
@@ -236,11 +287,11 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
         }
       }
 
-      // Heels: up on the toes if the heel sits clearly above the toe.
-      const pairs = (["left", "right"] as const)
-        .map((side) => sideOf(pose, side))
-        .filter((s) => seen(s.heel, 0.45) && seen(s.foot, 0.45));
-      heelsFlat = pairs.length ? pairs.every((s) => (s.foot.y - s.heel.y) / ppc <= VJUMP.heelUpCm) : null;
+      // Heels: up on the toes if the heel sits clearly above the toe of a foot seen side-on.
+      const verdicts = (["left", "right"] as const)
+        .map((side) => heelUp(sideOf(pose, side), ppc))
+        .filter((up): up is boolean => up != null);
+      heelsFlat = verdicts.length ? verdicts.every((up) => !up) : null;
 
       if (!running) {
         prev = { t, feetRise };
@@ -350,6 +401,17 @@ export function createVerticalJump(options: { calibration: Calibration; heightCm
           candidate = null;
         }
         prev = { t, feetRise };
+        return;
+      }
+
+      if (phase === "air" && takeoff && level != null) {
+        // Feet still for a third of a second: standing at a new level, not flying.
+        falseStarts += 1;
+        phase = "ready";
+        takeoff = null;
+        landCandidate = null;
+        floorFromStill(level);
+        prev = { t, feetRise: lowY != null ? (level - lowY) / ppc : null };
         return;
       }
 

@@ -39,6 +39,12 @@ export const SITUP = {
    * start position. A real bottom lasts well over 150 ms even in fast sit-ups.
    */
   downHoldMs: 60,
+  /**
+   * Torso elevations a body doing sit-ups can have. Outside this (a torso pointing at the feet)
+   * the model has swapped head and feet, and the frame is not measured.
+   */
+  minThetaDeg: -60,
+  maxThetaDeg: 150,
   /** The elbow–knee touch only counts with the torso at least this far up. */
   topMinDeg: 45,
   /** Elbow–knee distance, in torso lengths, that counts as touching. */
@@ -231,6 +237,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     // mat, and taking "up" from the thigh read a kneeling partner's upright back as lying.
     const r = refs ?? buildRefs() ?? { u: { x: torso.x < 0 ? -1 : 1, y: 0 }, n: { x: 0, y: -1 }, L: Math.max(8, len(torso)) };
     const theta = (Math.atan2(dot(torso, r.n), dot(torso, r.u)) * 180) / Math.PI;
+    if (theta < SITUP.minThetaDeg || theta > SITUP.maxThetaDeg) return null;
     const E = j.elbow;
     const elbowSeen = seen(E, 0.3);
     const ek = elbowSeen ? dist(E, K) / r.L : Infinity;
