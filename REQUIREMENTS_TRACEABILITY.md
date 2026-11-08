@@ -30,7 +30,7 @@ Where the two disagree, the handbook is followed:
 | Run timing within ±1 s | `lib/tests/sprint.ts` (±0.03 s synthetic). `EnduranceTimer.tsx` GPS with accuracy and speed filters, plus the lap timer. | Synthetic only, GPS untested in the field |
 | Best of N chosen automatically | `pickBest` in `lib/domain.ts`, `resultIndex` in `lib/norms.ts` | Implemented |
 | 500+ sessions on the device | IndexedDB record (`lib/db-store.ts`, `lib/store.tsx`), clips in a separate IndexedDB store | Implemented |
-| Hindi and English | `lib/i18n/` with about 750 strings, run-time templates, coverage check `scripts/check-i18n.ts` | Implemented |
+| Tamil and English | `lib/i18n/` with run-time templates and coverage check `scripts/check-i18n.ts` | Implemented |
 | Offline PDF report card with percentiles | `app/athletes/card/`, `lib/norms.ts`, native print (`StationPlugin`) | Implemented. Percentiles are local because the handbook has no norms. |
 | BMI category | `lib/bmi.ts`: Indian adult cut-offs, WHO 2007 BMI-for-age by LMS; WHO table in `lib/who-bmi.ts` | Implemented for ages 5–19 and adults; checked against WHO's published SD lines. |
 | Parental height, measured or self-reported | Athlete profile fields; mid-parental height on the card, labelled indicative | Implemented |

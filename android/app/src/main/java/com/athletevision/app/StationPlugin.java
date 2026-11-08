@@ -18,7 +18,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  *
  * print: opens the system print sheet for the page on screen. The WebView lays it out with
  * the page's print CSS, so the report card comes out as a vector A4 PDF ("Save as PDF") with
- * Hindi shaped correctly, without any network.
+ * Tamil shaped correctly, without any network.
  *
  * keepAwake: keeps the screen on while an attempt runs. Older Android WebViews have no Wake Lock
  * API, and a phone that sleeps mid-capture loses the attempt; the window flag works on every version.

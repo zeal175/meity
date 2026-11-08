@@ -35,6 +35,7 @@
 html, body { margin: 0; padding: 0; height: 100%; }
 
 body {
+  font-family: var(--font-manrope), "Noto Sans Tamil", "Tamil Sangam MN", sans-serif;
   background: var(--paper);
   color: var(--ink);
   font-size: 16px;
@@ -1369,10 +1370,10 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .lang-btn:active { transform: scale(0.94); background: var(--good-soft); }
 .signin-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 28px; }
 
-/* Devanagari: tight or negative tracking breaks the headline bar, and matras need line room. */
-html:lang(hi) body * { letter-spacing: 0 !important; }
-html:lang(hi) h1 { line-height: 1.3; }
-html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-title p { line-height: 1.45; }
+/* Tamil glyphs need normal tracking and extra line room for vowel marks. */
+html:lang(ta) body * { letter-spacing: 0 !important; }
+html:lang(ta) h1 { line-height: 1.3; }
+html:lang(ta) h2, html:lang(ta) .capture-card-title, html:lang(ta) .capture-title p { line-height: 1.45; }
 
 /* ============================================================
    CAPTURE SCREEN (camera + uploaded video)
