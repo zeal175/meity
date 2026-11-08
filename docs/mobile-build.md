@@ -74,7 +74,7 @@ Without `keystore.properties`, Gradle produces `app-release-unsigned.apk`.
   `super.onCreate`. It has two methods:
   - `print({ name })` opens the system print sheet through `WebView.createPrintDocumentAdapter`
     at A4. "Save as PDF" in that sheet gives a vector PDF of the report card, laid out by the
-    print CSS, with Hindi shaped correctly.
+    print CSS, with Tamil shaped correctly.
   - `keepAwake({ on })` sets `FLAG_KEEP_SCREEN_ON` during captures and the timed run, because
     older WebViews have no Wake Lock API.
 - **`StationChromeClient.java`.** Installed by `MainActivity`, it hands the WebView's camera,
@@ -126,7 +126,7 @@ was driven over WebView DevTools.
 | Screen kept on during capture (`KEEP_SCREEN_ON` on the window) | Pass |
 | Location fix in the WebView | Pass: ±5 m from emulator GPS |
 | Report card → Print or save PDF | Pass: Android print sheet, A4, two light pages |
-| Hindi on the athlete page | Pass: Devanagari shaped correctly |
+| Tamil on the athlete page | Verify Tamil glyphs and line wrapping on-device |
 | Reload or deep link on a non-home screen | Pass after the fix: session, report card, bare `/athletes`; an unknown address goes home without looping |
 | Status bar icons readable in dark and sunlight themes | Pass after the fix |
 
@@ -145,7 +145,7 @@ PDF". Do these with the checklist below.
    sit-up, and fouls show a reason.
 5. Save the attempt. In the report, play the saved clip (MP4 on most Android phones).
 6. Use "Analyse a video" on a recorded MP4 and check the result matches.
-7. Open the report card, tap "Print or save PDF", and save a PDF. Then switch to Hindi and save
+7. Open the report card, tap "Print or save PDF", and save a PDF. Then switch to Tamil and save
    it again.
 8. Turn on sunlight mode (sun icon) and check the screens outdoors.
 9. 800 m GPS: allow location. The distance should count up and stop at 800 m.
@@ -154,7 +154,7 @@ PDF". Do these with the checklist below.
 
 | Script | Purpose |
 |---|---|
-| `npm run check` | Domain, analyzer and Hindi-coverage checks |
+| `npm run check` | Domain, analyzer and Tamil-coverage checks |
 | `npm run build:web` | Next static export to `out/` |
 | `npm run mobile:sync` | Export, then `cap sync` |
 | `npm run mobile:android` | Sync and open Android Studio |

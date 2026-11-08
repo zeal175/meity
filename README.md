@@ -29,7 +29,7 @@ The app also does the following:
   The decisive frame is kept as an annotated still.
 - **Uploaded video.** A recorded MP4 or MOV can be analysed instead of the live camera. It goes
   through the same analyzers and calibration taps.
-- **Languages and display.** The whole interface is in Hindi and English, and analyzer messages
+- **Languages and display.** The whole interface is in Tamil and English, and analyzer messages
   are translated too. A sunlight mode switches to black on white for outdoor use.
 - **Report card.** For each test the card shows the current best result, a percentile and band
   (Emerging, Promising or High potential) against same-sex, same-age athletes on the phone, the
@@ -44,7 +44,7 @@ The app also does the following:
 ```bash
 npm ci
 npm run dev          # http://localhost:3000
-npm run check        # domain, analyzer and Hindi-coverage checks
+npm run check        # domain, analyzer and Tamil-coverage checks
 npm run build:web    # static export in out/
 ```
 

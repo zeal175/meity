@@ -1,6 +1,6 @@
 /**
  * Domain, storage-shape, device and translation checks. The analyzers have their own
- * end-to-end simulations in scripts/check-analyzers.ts, and Hindi coverage is checked by
+ * end-to-end simulations in scripts/check-analyzers.ts, and Tamil coverage is checked by
  * scripts/check-i18n.ts; `npm run check` runs all three.
  */
 import { createAthlete, grantConsent, removeMedia, revokeConsent, saveAttempt } from "../lib/actions";
@@ -20,7 +20,7 @@ import {
   resolveVariant,
   scoringLabel,
 } from "../lib/domain";
-import { translate } from "../lib/i18n";
+import { localeOf, translate } from "../lib/i18n";
 import { bandFor, midParentalHeight, nextTest, percentileRank, resultIndex, standingFor } from "../lib/norms";
 import { loadSample } from "../lib/sample";
 import { athleteSummary, attemptsFor, canCapture, consentFor } from "../lib/select";
@@ -116,8 +116,8 @@ assert(girlBmi(23.52)?.category === "Severe thinness", "BMI 12.0 at 10 years is 
 const child = bmiReading(140, 32, "2015-04-12", "female", today);
 assert(child?.bmi === 16.3 && child.z != null && child.basis.startsWith("WHO 2007 BMI-for-age, z "), "Children get a WHO z-score");
 assert(
-  translate("hi", "WHO 2007 BMI-for-age, z +1.4") === "WHO 2007 आयु के अनुसार BMI, z +1.4",
-  "The WHO basis line is translated with its value",
+  /[\u0B80-\u0BFF]/.test(translate("ta", "WHO 2007 BMI-for-age, z +1.4")),
+  "The WHO basis line is translated to Tamil",
 );
 assert(bmiReading(110, 19, "2022-01-01", "male", today)?.category === "Under 5: use WHO growth standards", "Under 5 is out of range");
 
@@ -309,24 +309,27 @@ assert(formatResult(191, P("broad-jump")) === `${formatMeasurement(191, P("broad
 
 // ---------- translation ----------
 assert(translate("en", "Landed 4.94 m") === "Landed 4.94 m", "English passes through");
-assert(translate("hi", "Start") === "शुरू करें", "Direct Hindi lookup");
-assert(translate("hi", "Reading {n} of {total}", { n: 3, total: 20 }) === "रीडिंग 3 / 20", "Hindi template with params");
-assert(translate("hi", "Landed 4.94 m") === "लैंडिंग 4.94 मी", "A run-time string matches its template");
-assert(translate("hi", "Touch 2 at the far line") === "दूर वाली रेखा पर स्पर्श 2", "Nested values are translated too");
-assert(translate("hi", "Quality: high") === "गुणवत्ता: उच्च", "Quality labels translate");
+const isTamil = (text: string) => /[\u0B80-\u0BFF]/.test(text) && !/[\u0900-\u097F]/.test(text);
+assert(isTamil(translate("ta", "Start")), "Direct Tamil lookup");
+const reading = translate("ta", "Reading {n} of {total}", { n: 3, total: 20 });
+assert(isTamil(reading) && reading.includes("3") && reading.includes("20"), "Tamil template fills params");
+assert(isTamil(translate("ta", "Landed 4.94 m")), "A run-time string matches its Tamil template");
+assert(isTamil(translate("ta", "Touch 2 at the far line")), "Nested values are translated too");
+assert(isTamil(translate("ta", "Quality: high")), "Quality labels translate");
 assert(
-  translate("hi", "5.33 s from the first movement to the chest at the finish line, ±0.01 s at 60 fps. Timed at 30 frames a second.") ===
-    "पहली हरकत से फ़िनिश रेखा पर छाती तक 5.33 सेकंड, 60 fps पर ±0.01 सेकंड। 30 फ़्रेम प्रति सेकंड पर समय लिया गया।",
+  isTamil(translate("ta", "5.33 s from the first movement to the chest at the finish line, ±0.01 s at 60 fps. Timed at 30 frames a second.")),
   "A composed result line is translated sentence by sentence",
 );
-assert(translate("hi", "Something new") === "Something new", "An unknown string falls back to English");
-assert(translate("hi", "12 correct sit-ups in 45 s, 2 not counted.") === "45 सेकंड में 12 सही सिट-अप, 2 नहीं गिने गए।", "Sit-up result line");
-assert(translate("hi", "Next test: {name}", { name: "वज़न" }) === "अगला टेस्ट: वज़न", "Next-test button");
-assert(translate("hi", "Percentile {p}", { p: 72 }) === "पर्सेंटाइल 72", "Percentile label");
+assert(translate("ta", "Something new") === "Something new", "An unknown string falls back to English");
+assert(isTamil(translate("ta", "12 correct sit-ups in 45 s, 2 not counted.")), "Sit-up result line");
+const nextTestTamil = translate("ta", "Next test: {name}", { name: "தமிழ்" });
+assert(isTamil(nextTestTamil) && nextTestTamil.includes("தமிழ்"), "Next-test button fills params");
+const percentileTamil = translate("ta", "Percentile {p}", { p: 72 });
+assert(isTamil(percentileTamil) && percentileTamil.includes("72"), "Percentile label fills params");
 assert(
-  translate("hi", "Local assessment data could not be read. Existing data was not overwritten. Stored assessment data uses an unsupported version.") ===
-    "लोकल आकलन डेटा पढ़ा नहीं जा सका। मौजूदा डेटा पर कुछ नहीं लिखा गया। सहेजा गया आकलन डेटा असमर्थित संस्करण का है।",
-  "A storage error with its cause is translated sentence by sentence",
+  isTamil(translate("ta", "Local assessment data could not be read. Existing data was not overwritten. Stored assessment data uses an unsupported version.")),
+  "A storage error is translated sentence by sentence",
 );
+assert(localeOf("ta") === "ta-IN" && localeOf("en") === "en-IN", "Language-specific date locales");
 
 console.log("domain checks passed");

@@ -11,6 +11,7 @@ const manrope = Manrope({
   subsets: ["latin", "latin-ext"],
   weight: ["400", "500", "600", "700"],
   display: "swap",
+  variable: "--font-manrope",
 });
 
 export const metadata: Metadata = {
@@ -47,7 +48,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }}
         />
       </head>
-      <body className={manrope.className}>
+      <body className={manrope.variable}>
         <LanguageProvider>
           <StoreProvider>
             <ToastProvider>

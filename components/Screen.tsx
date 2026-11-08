@@ -299,20 +299,19 @@ export function ThemeSwitch() {
   );
 }
 
-/** One tap between English and Hindi; the button names the language it switches to. */
+/** Selects the app language; the choice is persisted by LanguageProvider. */
 export function LanguageSwitch() {
   const { lang, setLang, t } = useI18n();
-  const next = lang === "hi" ? "en" : "hi";
   return (
-    <button
-      type="button"
+    <select
       className="lang-btn"
-      onClick={() => setLang(next)}
-      aria-label={`${t("Language")}: ${next === "hi" ? "हिन्दी" : "English"}`}
-      lang={next}
+      aria-label={t("Language")}
+      value={lang}
+      onChange={(event) => setLang(event.target.value === "ta" ? "ta" : "en")}
     >
-      {next === "hi" ? "हिन्दी" : "English"}
-    </button>
+      <option value="en" lang="en">English</option>
+      <option value="ta" lang="ta">தமிழ் (Tamil)</option>
+    </select>
   );
 }
 

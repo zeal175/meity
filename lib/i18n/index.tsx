@@ -1,19 +1,19 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { HI } from "./hi";
+import { TA } from "./ta";
 
 /**
  * English is the source language: every UI string is written in English and used as its own
- * key. The Hindi table maps those strings to Hindi. A missing entry falls back to English, so
+ * key. The Tamil table maps those strings to Tamil. A missing entry falls back to English, so
  * nothing ever shows a raw key. `{name}` placeholders are filled from the second argument.
  *
  * Strings built at run time (an analyzer's "Landed 4.94 m", a result line with several
  * sentences) are matched against the table's templates: "Landed {m} m" catches "Landed 4.94 m"
- * and fills the Hindi template with the same values. A string that matches nothing as a whole
+ * and fills the Tamil template with the same values. A string that matches nothing as a whole
  * is translated sentence by sentence.
  */
-export type Lang = "en" | "hi";
+export type Lang = "en" | "ta";
 
 const STORAGE_KEY = "athletevision.lang";
 
@@ -105,12 +105,12 @@ function makeTranslator(table: Record<string, string>) {
   };
 }
 
-const toHindi = makeTranslator(HI);
+const toTamil = makeTranslator(TA);
 
 export function translate(lang: Lang, text: string, params?: Params): string {
-  if (lang !== "hi" || !text) return fill(text, params);
-  if (params) return fill(HI[text] ?? text, params);
-  return toHindi(text);
+  if (lang !== "ta" || !text) return fill(text, params);
+  if (params) return fill(TA[text] ?? text, params);
+  return toTamil(text);
 }
 
 interface I18n {
@@ -131,14 +131,15 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved === "hi" || saved === "en") setLangState(saved);
+      if (saved === "ta" || saved === "en") setLangState(saved);
+      else if (saved) window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // Storage blocked: stay in English.
     }
   }, []);
 
   useEffect(() => {
-    document.documentElement.lang = lang === "hi" ? "hi" : "en";
+    document.documentElement.lang = lang;
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
@@ -165,5 +166,5 @@ export function useT(): Translate {
 
 /** Locale for dates and numbers. */
 export function localeOf(lang: Lang): string {
-  return lang === "hi" ? "hi-IN" : "en-IN";
+  return lang === "ta" ? "ta-IN" : "en-IN";
 }

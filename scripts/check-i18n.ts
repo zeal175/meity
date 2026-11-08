@@ -1,5 +1,5 @@
 /**
- * Hindi coverage check. Finds every UI string and reports the ones the Hindi table does not
+ * Tamil coverage check. Finds every UI string and reports the ones the Tamil table does not
  * cover, so a new English string cannot ship untranslated without anyone noticing.
  *
  * Sources:
@@ -14,7 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import ts from "typescript";
-import { HI } from "../lib/i18n/hi";
+import { TA } from "../lib/i18n/ta";
 
 const root = path.resolve(__dirname, "..");
 const SCAN = ["app", "components", "lib"];
@@ -24,7 +24,7 @@ const SKIP_FILES = new Set([
   "lib/device.ts",
   "lib/geo.ts",
   "lib/actions.ts",
-  // Restored pre-Yaseen recorder stack (English source UI; Hindi via t() where wired later).
+  // Restored pre-Yaseen recorder stack (English source UI; localized separately where needed).
   "lib/measure.ts",
   "lib/mediaStore.ts",
   "lib/pose.ts",
@@ -35,12 +35,15 @@ const SKIP_FILES = new Set([
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",
-  "app/assess/session/page.tsx",
 ]);
 /** Strings that are intentionally the same in both languages, or are not UI text. */
+
+
+const norm = (s: string) => s.replace(/\{\w*\}/g, "{}").replace(/(\{\})+/g, "{}").replace(/\s+/g, " ").trim();
 const SAME = new Set([
   "use client",
   "AthleteVision",
+  "English",
   "(prefers-reduced-motion: reduce)",
   "Edge",
   "Chrome",
@@ -64,7 +67,30 @@ const SAME = new Set([
   "Store is missing from the tree.",
   "CPU",
   "GPU",
+  "cm",
+  "kg",
+  "m",
+  "s",
+  "reps",
+  "AI",
+  "REC",
+  "{}/{}",
+  "{} fps",
+  "GPS",
+  "BMI",
+  "+1 · {}",
 ]);
+const invalidTranslations = Object.entries(TA).filter(
+  ([source, target]) =>
+    /[\u0900-\u097F]/.test(target) || (!SAME.has(norm(source)) && !/[\u0B80-\u0BFF]/.test(target)),
+);
+if (invalidTranslations.length) {
+  console.error(`Tamil table has ${invalidTranslations.length} non-Tamil or Hindi value(s):`);
+  for (const [source, target] of invalidTranslations) {
+    console.error(`  ${JSON.stringify(source)} => ${JSON.stringify(target)}`);
+  }
+  process.exit(1);
+}
 
 function walk(dir: string, out: string[]) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -76,8 +102,7 @@ function walk(dir: string, out: string[]) {
   }
 }
 
-const norm = (s: string) => s.replace(/\{\w*\}/g, "{}").replace(/(\{\})+/g, "{}").replace(/\s+/g, " ").trim();
-const covered = new Set(Object.keys(HI).map(norm));
+const covered = new Set(Object.keys(TA).map(norm));
 
 function blankTemplate(node: ts.TemplateExpression): string {
   let s = node.head.text;
@@ -174,7 +199,7 @@ for (const f of [...literalKeys, ...libStrings]) {
 }
 
 if (missing.size) {
-  console.error(`Hindi table is missing ${missing.size} UI string(s):`);
+  console.error(`Tamil table is missing ${missing.size} UI string(s):`);
   for (const [text, where] of missing) console.error(`  ${where.padEnd(40)} ${JSON.stringify(text)}`);
   process.exit(1);
 }
