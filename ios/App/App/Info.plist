@@ -25,7 +25,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>AthleteVision uses the camera to capture assessment video and estimate pose on device. Video stays on this device unless you choose to upload later.</string>
+	<string>AthleteVision uses the camera to film each fitness test and measure it on this phone. Video stays on this device.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AthleteVision records sound with each attempt clip so the athlete's name, the test and the date can be spoken at the start. Audio stays on this device.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>AthleteVision tags each attempt with where it was recorded and can time the 800 m run by GPS. Location stays on this device.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

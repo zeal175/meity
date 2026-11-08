@@ -3,64 +3,88 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Screen } from "@/components/Screen";
+import { VideoStorage } from "@/components/VideoStorage";
 import { signOut } from "@/lib/actions";
 import { formatWhen } from "@/lib/domain";
+import { localeOf, useI18n } from "@/lib/i18n";
+import { clearClips } from "@/lib/media";
 import { useStore } from "@/lib/store";
+
+const AUDIT_ACTION: Record<string, string> = {
+  "sign-in": "Signed in",
+  "sign-out": "Signed out",
+  create: "Created",
+  update: "Updated",
+  grant: "Granted",
+  revoke: "Revoked",
+  record: "Recorded",
+  delete: "Deleted",
+};
+
+const AUDIT_ENTITY: Record<string, string> = {
+  session: "session",
+  athlete: "athlete profile",
+  consent: "consent",
+  attempt: "attempt",
+  media: "saved videos",
+};
 
 export default function PrivacyPage() {
   const { db, reset, commit } = useStore();
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
+  const { t, lang } = useI18n();
 
   useEffect(() => {
-    document.title = "Privacy · AthleteVision";
-  }, []);
+    document.title = `${t("Privacy")} · AthleteVision`;
+  }, [t]);
 
   return (
     <Screen>
       {db ? (
         <>
-          <p className="kicker">Privacy proof</p>
-          <h1>Video stays here.</h1>
+          <p className="kicker">{t("Privacy proof")}</p>
+          <h1>{t("Video stays here.")}</h1>
           <p className="lede">
-            This build has no upload call. Filmed attempts keep the clip in on-device storage (IndexedDB inside the
-            app). The cloud path on every media row stays empty.
+            {t("Attempt videos are saved only on this phone. This build has no upload call: the cloud path on every saved file is empty.")}
           </p>
 
           <div className="facts block">
             <p>
-              <span>Media rows</span>
+              <span>{t("Saved files")}</span>
               {db.media.length}
             </p>
             <p>
-              <span>Rows with a cloud path</span>
+              <span>{t("Files with a cloud path")}</span>
               {db.media.filter((item) => item.cloudPath).length}
             </p>
             <p>
-              <span>Rows uploaded</span>
+              <span>{t("Files uploaded")}</span>
               {db.media.filter((item) => item.uploadedAt).length}
             </p>
             <p>
-              <span>Results waiting</span>
+              <span>{t("Results on this device")}</span>
               {db.assessments.length}
             </p>
           </div>
 
           <section className="block">
-            <h2>What consent covers</h2>
+            <h2>{t("What consent covers")}</h2>
             <ul className="quiet-list">
-              <li>Capture, storage, and analysis must be on before a test can start.</li>
-              <li>Sharing is separate. It does not upload anything in this build.</li>
-              <li>Under 18, a guardian name has to be on the profile before consent.</li>
-              <li>Revoke blocks the next capture. Records already stored remain until you clear the device.</li>
+              <li>{t("Capture, storage, and analysis must be on before a test can start.")}</li>
+              <li>{t("Sharing is separate. It does not upload anything in this build.")}</li>
+              <li>{t("Under 18, a guardian name has to be on the profile before consent.")}</li>
+              <li>{t("Revoke blocks the next capture. Records already stored remain until you clear the device.")}</li>
             </ul>
           </section>
 
+          <VideoStorage />
+
           <section className="block">
-            <h2>Recent activity</h2>
+            <h2>{t("Recent activity")}</h2>
             {db.audit.length === 0 ? (
               <p className="note" style={{ marginTop: 12 }}>
-                Nothing recorded yet.
+                {t("Nothing recorded yet.")}
               </p>
             ) : (
               <div className="stack" style={{ marginTop: 8 }}>
@@ -70,9 +94,9 @@ export default function PrivacyPage() {
                   .map((item) => (
                     <p key={item.id} className="person">
                       <span>
-                        {item.actor} · {item.action} · {item.entity}
+                        {item.actor} · {t(AUDIT_ACTION[item.action] ?? item.action)} · {t(AUDIT_ENTITY[item.entity] ?? item.entity)}
                         <span className="meta" style={{ display: "block" }}>
-                          {formatWhen(item.at)}
+                          {formatWhen(item.at, localeOf(lang))}
                         </span>
                       </span>
                     </p>
@@ -82,21 +106,21 @@ export default function PrivacyPage() {
           </section>
 
           <section className="block no-print">
-            <h2>This session</h2>
+            <h2>{t("This session")}</h2>
             <p className="note" style={{ marginTop: 12 }}>
-              {db.session?.name} · {db.session?.role === "coach" ? "Coach" : "Athlete"} · {db.session?.organisation}
+              {db.session?.name} · {db.session?.role === "coach" ? t("Coach") : t("Athlete")} · {db.session?.organisation}
             </p>
             <div className="actions" style={{ marginTop: 16 }}>
               <button className="btn btn-ghost btn-block" type="button" onClick={() => commit(signOut)}>
-                Sign out
+                {t("Sign out")}
               </button>
             </div>
           </section>
 
           <section className="block no-print">
-            <h2>Clear this device</h2>
+            <h2>{t("Clear this device")}</h2>
             <p className="note" style={{ marginTop: 12 }}>
-              Removes the session, profiles, consent, results, and locally stored assessment videos from this phone.
+              {t("Removes the session, profiles, consent, results and saved videos from this phone.")}
             </p>
             <div className="actions" style={{ marginTop: 16 }}>
               {confirming ? (
@@ -105,19 +129,20 @@ export default function PrivacyPage() {
                     className="btn btn-primary"
                     type="button"
                     onClick={() => {
+                      void clearClips().catch(() => undefined);
                       reset();
                       router.replace("/");
                     }}
                   >
-                    Confirm clear
+                    {t("Confirm clear")}
                   </button>
                   <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>
-                    Cancel
+                    {t("Cancel")}
                   </button>
                 </>
               ) : (
                 <button className="btn btn-ghost" type="button" onClick={() => setConfirming(true)}>
-                  Clear this device
+                  {t("Clear this device")}
                 </button>
               )}
             </div>

@@ -98,7 +98,6 @@ export function loadSample(db: DB, actor: string): DB {
   next = saveAttempt(next, {
     ...sit,
     id: "att_ananya_1",
-    mediaId: null,
     value: 24,
     confidence: null,
     validity: "valid",
@@ -112,7 +111,6 @@ export function loadSample(db: DB, actor: string): DB {
     ...sit,
     assessmentId: "asm_ananya_sit",
     id: "att_ananya_2",
-    mediaId: null,
     value: 31,
     confidence: null,
     validity: "invalid",
@@ -126,7 +124,6 @@ export function loadSample(db: DB, actor: string): DB {
     ...sit,
     assessmentId: "asm_ananya_sit",
     id: "att_ananya_3",
-    mediaId: null,
     value: 29,
     confidence: null,
     validity: "valid",
@@ -154,7 +151,6 @@ export function loadSample(db: DB, actor: string): DB {
     feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 4000,
     modelVersion: "demo-only",
-    mediaId: null,
   });
   next = saveAttempt(next, {
     id: "att_kavya_2",
@@ -173,7 +169,6 @@ export function loadSample(db: DB, actor: string): DB {
     feedback: "Demonstration sample only. This is not a measured athlete result.",
     durationMs: 4500,
     modelVersion: "demo-only",
-    mediaId: null,
   });
 
   return next;

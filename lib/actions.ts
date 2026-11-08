@@ -2,9 +2,14 @@ import { getProtocol } from "./domain";
 import type {
   Assessment,
   Athlete,
+  Attempt,
+  AttemptDetails,
   ConsentScopes,
   DB,
+  Geo,
   HeightSource,
+  Media,
+  MediaKind,
   Method,
   Session,
   Sex,
@@ -167,6 +172,17 @@ export function grantConsent(
   };
 }
 
+/** Drops media rows (after their files were deleted from the phone). Results stay. */
+export function removeMedia(db: DB, ids: string[], actor: string): DB {
+  if (!ids.length) return db;
+  const gone = new Set(ids);
+  return {
+    ...db,
+    media: db.media.filter((item) => !gone.has(item.id)),
+    audit: [...db.audit, audit(actor, "delete", "media", `${ids.length}`)],
+  };
+}
+
 export function revokeConsent(db: DB, athleteId: string, actor: string): DB {
   const existing = db.consents.find((item) => item.athleteId === athleteId);
   if (!existing) return db;
@@ -197,9 +213,10 @@ export function saveAttempt(
     feedback: string | null;
     durationMs: number | null;
     modelVersion: string | null;
-    mediaId: string | null;
-    /** Persistent on-device pointer (IndexedDB key). Cloud stays null. */
-    localRef?: string | null;
+    details?: AttemptDetails | null;
+    geo?: Geo | null;
+    /** Files already written to on-device storage (clip, evidence still). */
+    media?: Array<{ id: string; kind: MediaKind; localRef: string; mime: string; bytes: number }>;
   },
 ): DB {
   const protocol = getProtocol(input.testCode);
@@ -227,7 +244,7 @@ export function saveAttempt(
   const existing = db.attempts.filter((item) => item.assessmentId === assessmentId);
   if (existing.length >= protocol.attempts) return db;
 
-  const attempt = {
+  const attempt: Attempt = {
     id: input.id,
     assessmentId: assessmentId!,
     index: existing.length + 1,
@@ -241,20 +258,23 @@ export function saveAttempt(
     durationMs: input.durationMs,
     modelVersion: input.modelVersion,
     createdAt: now(),
+    details: input.details ?? null,
+    geo: input.geo ?? null,
   };
 
-  const media = input.mediaId
-    ? [
-        ...db.media,
-        {
-          id: input.mediaId,
-          attemptId: attempt.id,
-          localRef: input.localRef ?? `idb://athletevision.media.v1/${input.mediaId}`,
-          cloudPath: null,
-          uploadedAt: null,
-        },
-      ]
-    : db.media;
+  const media: Media[] = [
+    ...db.media,
+    ...(input.media ?? []).map((item) => ({
+      id: item.id,
+      attemptId: attempt.id,
+      localRef: item.localRef,
+      cloudPath: null,
+      uploadedAt: null,
+      kind: item.kind,
+      mime: item.mime,
+      bytes: item.bytes,
+    })),
+  ];
 
   return {
     ...db,

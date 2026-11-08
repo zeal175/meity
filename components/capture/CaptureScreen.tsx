@@ -1,0 +1,1287 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { classifyDevice } from "@/lib/device";
+import { warmGeo } from "@/lib/geo";
+import { useT } from "@/lib/i18n";
+import { startClip, type ClipRecorder } from "@/lib/media";
+import { emptyCalibration, formatReading, isComplete, type Calibration } from "@/lib/tests/calibration";
+import type { CapturePlan, PlanContext } from "@/lib/tests/plans";
+import { recaptureOutcome, type Analyzer, type Check, type LiveView, type Outcome, type Painter, type PreciseFrame } from "@/lib/tests/types";
+import { beep, countdown, silence, TONES, unlockAudio, vibrate } from "@/lib/vision/audio";
+import { openCamera, startFrameLoop, stopStream, type FrameTick } from "@/lib/vision/frames";
+import { clamp, dist, fitContain, screenToVideo, type Fit } from "@/lib/vision/geometry";
+import { poseCentre } from "@/lib/vision/filters";
+import { MotionSensor, type MotionSample } from "@/lib/vision/motion";
+import { AthletePipeline } from "@/lib/vision/pipeline";
+import { getPoseEngine, type PoseEngine } from "@/lib/vision/runtime";
+import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
+import type { Pose, Vec } from "@/lib/vision/types";
+import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
+import { SetupDiagram } from "./Diagrams";
+import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
+
+export interface CaptureResult {
+  outcome: Outcome;
+  /** JPEG data URL of the decisive frame with the measurement drawn on it. */
+  keyFrame: string | null;
+  /** Attempt video (MP4 where the phone supports it), when recording was on. */
+  clip: Blob | null;
+  source: "camera" | "file";
+  calibration: Calibration;
+}
+
+type Stage = "opening" | "setup" | "calibrate" | "ready" | "announce" | "countdown" | "running" | "finishing" | "error";
+
+/** Stages where an attempt is under way and the analyzer must not be rebuilt. */
+const BUSY: ReadonlySet<Stage> = new Set<Stage>(["announce", "countdown", "running", "finishing"]);
+
+interface Props {
+  plan: CapturePlan;
+  title: string;
+  context: Omit<PlanContext, "calibration">;
+  /** Analyse this recorded video instead of the live camera. */
+  file?: File | null;
+  /** Save the attempt as a video clip, with the coach's spoken announcement. */
+  recordClip?: boolean;
+  /** Line the coach reads out at the start of the clip. */
+  announcement?: string;
+  /** Calibration from the previous attempt in this session (same setup, same phone position). */
+  initialCalibration?: Calibration | null;
+  onClose: () => void;
+  onResult: (result: CaptureResult) => void;
+}
+
+interface RingFrame {
+  t: number;
+  canvas: HTMLCanvasElement;
+}
+
+const ANNOUNCE_MS = 4000;
+
+export function CaptureScreen({
+  plan,
+  title,
+  context,
+  file = null,
+  recordClip = false,
+  announcement,
+  initialCalibration = null,
+  onClose,
+  onResult,
+}: Props) {
+  const t = useT();
+  const source: "camera" | "file" = file ? "file" : "camera";
+  const steps = plan.calibration;
+
+  const [mounted, setMounted] = useState(false);
+  const [stage, setStage] = useState<Stage>("opening");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [modelState, setModelState] = useState<"loading" | "ready" | "failed" | "off">(plan.pose ? "loading" : "off");
+  const [view, setView] = useState<LiveView | null>(null);
+  const [calibration, setCalibration] = useState<Calibration>(() => initialCalibration ?? emptyCalibration());
+  const [stepIndex, setStepIndex] = useState(0);
+  const [lineStart, setLineStart] = useState<Vec | null>(null);
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      plan.calibration
+        .filter((s) => s.kind === "mark")
+        .map((s) => [s.id, s.value == null ? "" : String(s.unit === "m" ? s.value / 100 : s.value)]),
+    ),
+  );
+  const [countLeft, setCountLeft] = useState<number | null>(null);
+  const [goFlash, setGoFlash] = useState(false);
+  const [flash, setFlash] = useState<"good" | "bad" | null>(null);
+  const [tilt, setTilt] = useState<Tilt>(NO_TILT);
+  const [light, setLight] = useState<number | null>(null);
+  const [fps, setFps] = useState(0);
+  const [portrait, setPortrait] = useState(false);
+  const [loupe, setLoupe] = useState<{ x: number; y: number } | null>(null);
+  const [cardTop, setCardTop] = useState(false);
+  const [meta, setMeta] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [analyzerVersion, setAnalyzerVersion] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [position, setPosition] = useState(0);
+  const [fileNote, setFileNote] = useState("");
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const loupeRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const engineRef = useRef<PoseEngine | null>(null);
+  const preciseRef = useRef<PoseEngine | null>(null);
+  const preciseBusyRef = useRef(false);
+  const pipelineRef = useRef<AthletePipeline | null>(null);
+  const zoomRef = useRef<ZoomAssist | null>(null);
+  const zoomEnginesRef = useRef<ZoomEngines | null>(null);
+  const tickNoRef = useRef(0);
+  const motionRef = useRef<MotionSensor | null>(null);
+  const analyzerRef = useRef<Analyzer | null>(null);
+  const stageStateRef = useRef<Stage>("opening");
+  const calibrationRef = useRef<Calibration>(calibration);
+  const lineStartRef = useRef<Vec | null>(null);
+  const contextRef = useRef(context);
+  const onResultRef = useRef(onResult);
+  const onCloseRef = useRef(onClose);
+  const goTimeRef = useRef<number | null>(null);
+  const startedRef = useRef(false);
+  const armRequestRef = useRef(false);
+  const startedAtRef = useRef<number | null>(null);
+  const finishingRef = useRef(false);
+  const lastTickRef = useRef<FrameTick | null>(null);
+  const trackedRef = useRef<{ athlete: Pose | null; others: Pose[] }>({ athlete: null, others: [] });
+  const fitRef = useRef<Fit>({ scale: 1, ox: 0, oy: 0, w: 0, h: 0 });
+  const fitSrcRef = useRef({ w: 0, h: 0 });
+  const boxRef = useRef({ w: 0, h: 0, dpr: 1 });
+  const framesRef = useRef<number[]>([]);
+  const inferRef = useRef<number[]>([]);
+  const viewAtRef = useRef(0);
+  const lightAtRef = useRef(0);
+  const portraitRef = useRef(false);
+  const recorderRef = useRef<ClipRecorder | null>(null);
+  const countdownRef = useRef<{ cancel: () => void } | null>(null);
+  const rateRef = useRef(0.5);
+  const dropsRef = useRef<number[]>([]);
+  const ringRef = useRef<RingFrame[]>([]);
+  const ringIndexRef = useRef(0);
+  const onTickRef = useRef<(tick: FrameTick) => void>(() => undefined);
+  const tiltRef = useRef<Tilt>(NO_TILT);
+  const profileRef = useRef<ReturnType<typeof classifyDevice> | null>(null);
+
+  contextRef.current = context;
+  onResultRef.current = onResult;
+  onCloseRef.current = onClose;
+  if (!profileRef.current) profileRef.current = classifyDevice();
+  const profile = profileRef.current;
+
+  const currentStep = steps[stepIndex] ?? null;
+  const calibrated = isComplete(steps, calibration);
+
+  const go = useCallback((next: Stage) => {
+    stageStateRef.current = next;
+    setStage(next);
+  }, []);
+
+  const setCal = useCallback((next: Calibration) => {
+    calibrationRef.current = next;
+    setCalibration(next);
+  }, []);
+
+  useEffect(() => {
+    lineStartRef.current = lineStart;
+  }, [lineStart]);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  // ---------- analyzer: one per attempt, built from the current calibration ----------
+  const buildAnalyzer = useCallback(() => {
+    const cal = calibrationRef.current;
+    analyzerRef.current = isComplete(plan.calibration, cal) ? plan.make({ ...contextRef.current, calibration: cal }) : null;
+    startedRef.current = false;
+    goTimeRef.current = null;
+    startedAtRef.current = null;
+    armRequestRef.current = false;
+    setView(null);
+    setAnalyzerVersion((v) => v + 1);
+  }, [plan]);
+
+  useEffect(() => {
+    if (BUSY.has(stageStateRef.current)) return;
+    buildAnalyzer();
+  }, [calibration, buildAnalyzer]);
+
+  // ---------- open the camera or the file ----------
+  useEffect(() => {
+    if (!mounted) return;
+    const video = videoRef.current;
+    if (!video) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    let releaseWake: (() => void) | null = null;
+
+    (async () => {
+      try {
+        if (file) {
+          objectUrl = URL.createObjectURL(file);
+          video.srcObject = null;
+          video.src = objectUrl;
+          video.muted = true;
+          await new Promise<void>((resolve, reject) => {
+            video.onloadeddata = () => resolve();
+            video.onerror = () => reject(new Error(t("This video could not be read. Use an MP4 or MOV file.")));
+          });
+          if (cancelled) return;
+          video.pause();
+          const short = Math.min(video.videoWidth, video.videoHeight);
+          setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+          setMeta(`${video.videoWidth}×${video.videoHeight}`);
+          if (short < 700) setFileNote(t("This video is below 720p, so the result may be less exact."));
+        } else {
+          const opened = await openCamera({
+            width: profile.tier === "low" ? 960 : 1280,
+            height: profile.tier === "low" ? 540 : 720,
+            frameRate: plan.fps,
+            audio: recordClip,
+          });
+          if (cancelled) {
+            stopStream(opened.stream);
+            return;
+          }
+          streamRef.current = opened.stream;
+          video.srcObject = opened.stream;
+          video.muted = true;
+          await video.play();
+          setMeta(`${opened.width}×${opened.height} · ${Math.round(opened.frameRate || plan.fps)} fps`);
+        }
+        releaseWake = await keepAwake();
+        if (cancelled) {
+          releaseWake();
+          return;
+        }
+        // The location tag is asked for only now that the camera prompt has been answered: Android shows
+        // one permission prompt at a time, and overlapping prompts used to close the app.
+        warmGeo();
+        go("setup");
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
+        go("error");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      releaseWake?.();
+      stopStream(streamRef.current);
+      streamRef.current = null;
+      video.pause();
+      video.srcObject = null;
+      if (objectUrl) {
+        video.removeAttribute("src");
+        video.load();
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    // Opening runs once per mount and source.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mounted, file]);
+
+  // ---------- pose engines ----------
+  useEffect(() => {
+    if (!plan.pose) return;
+    let cancelled = false;
+    pipelineRef.current = new AthletePipeline(
+      plan.pose.choose,
+      { minCutoff: plan.pose.minCutoff, beta: plan.pose.beta },
+      { prefer: plan.pose.prefer },
+    );
+    const prefer = plan.pose.prefer;
+    zoomRef.current = prefer ? new ZoomAssist(prefer) : null;
+    zoomEnginesRef.current = null;
+    getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: plan.pose.numPoses, preferCpu: profile.preferCpu })
+      .then((engine) => {
+        if (cancelled) return;
+        engineRef.current = engine;
+        setModelState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setModelState("failed");
+      });
+    // Tests that prefer a pose (sit-ups: lying) also get a closer look for an athlete the
+    // full-frame detector misses. Optional: without it the full-frame engine works alone.
+    if (prefer) {
+      Promise.all([
+        getPoseEngine({ model: "lite", mode: "IMAGE", numPoses: 2, preferCpu: profile.preferCpu }),
+        getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: 2, preferCpu: profile.preferCpu, slot: "zoom" }),
+      ])
+        .then(([search, follow]) => {
+          if (!cancelled) zoomEnginesRef.current = { search, follow };
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+      engineRef.current = null;
+      zoomEnginesRef.current = null;
+    };
+  }, [plan, profile.preferCpu]);
+
+  useEffect(() => {
+    motionRef.current = plan.motion ? new MotionSensor(224, 20) : null;
+  }, [plan.motion]);
+
+  const ensurePrecise = useCallback(() => {
+    if (preciseRef.current || preciseBusyRef.current) return;
+    preciseBusyRef.current = true;
+    getPoseEngine({ model: "full", mode: "IMAGE", numPoses: 2, segmentation: true, preferCpu: profile.preferCpu })
+      .then((engine) => {
+        preciseRef.current = engine;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        preciseBusyRef.current = false;
+      });
+  }, [profile.preferCpu]);
+
+  // Tests that read still frames with the full model load it while the coach sets up.
+  useEffect(() => {
+    if (plan.precise) ensurePrecise();
+  }, [plan.precise, ensurePrecise]);
+
+  // ---------- phone tilt ----------
+  useEffect(() => {
+    if (!plan.level || source !== "camera") return;
+    return watchTilt((next) => {
+      tiltRef.current = next;
+      setTilt(next);
+    });
+  }, [plan.level, source]);
+
+  // ---------- drawing ----------
+  const draw = useCallback(() => {
+    const canvas = overlayRef.current;
+    const g = canvas?.getContext("2d");
+    if (!canvas || !g) return;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const fit = fitRef.current;
+    if (!fit.w) return;
+    const painter = canvasPainter(g, fit, boxRef.current.dpr);
+    const tracked = trackedRef.current;
+    for (const other of tracked.others) drawSkeleton(painter, other, "guide", 0.45, true);
+    if (tracked.athlete) drawSkeleton(painter, tracked.athlete, "good");
+    const tick = lastTickRef.current;
+    if (analyzerRef.current?.draw && tick) analyzerRef.current.draw(painter, tick.t);
+    drawCalibration(painter, plan.calibration, calibrationRef.current, lineStartRef.current);
+  }, [plan.calibration]);
+
+  const refit = useCallback(() => {
+    const video = videoRef.current;
+    const box = boxRef.current;
+    if (!video || !video.videoWidth || !box.w) return;
+    fitRef.current = fitContain(video.videoWidth, video.videoHeight, box.w, box.h);
+    fitSrcRef.current = { w: video.videoWidth, h: video.videoHeight };
+  }, []);
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const canvas = overlayRef.current;
+    if (!stageEl || !canvas) return;
+    const resize = () => {
+      const rect = stageEl.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      boxRef.current = { w: rect.width, h: rect.height, dpr };
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+      refit();
+      draw();
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(stageEl);
+    resize();
+    return () => observer.disconnect();
+  }, [mounted, draw, refit]);
+
+  // ---------- ending an attempt ----------
+  const stopRecorder = useCallback(async (): Promise<Blob | null> => {
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    setRecording(false);
+    if (!recorder) return null;
+    try {
+      return await recorder.stop();
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const finish = useCallback(async () => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    countdownRef.current?.cancel();
+    countdownRef.current = null;
+    go("finishing");
+    const video = videoRef.current;
+    const analyzer = analyzerRef.current;
+    const endT = lastTickRef.current?.t ?? performance.now();
+    const outcome: Outcome =
+      analyzer && startedRef.current
+        ? analyzer.finish(endT)
+        : recaptureOutcome(t("The attempt did not start."), plan.code, 0);
+    const keyAt = analyzer?.keyFrameTime?.() ?? null;
+    const keyFrame = renderKeyFrame(video, ringRef.current, keyAt, analyzer, trackedRef.current.athlete);
+    const clip = await stopRecorder();
+    video?.pause();
+    onResultRef.current({ outcome, keyFrame, clip, source, calibration: calibrationRef.current });
+  }, [go, plan.code, source, stopRecorder, t]);
+
+  const cancelRun = useCallback(
+    (message = "") => {
+      countdownRef.current?.cancel();
+      countdownRef.current = null;
+      silence();
+      void stopRecorder();
+      if (source === "file") videoRef.current?.pause();
+      finishingRef.current = false;
+      setCountLeft(null);
+      setNotice(message);
+      go("ready");
+      buildAnalyzer();
+    },
+    [buildAnalyzer, go, source, stopRecorder],
+  );
+
+  // ---------- per-frame work (kept in a ref so the frame loop never restarts) ----------
+  onTickRef.current = (tick: FrameTick) => {
+    if (finishingRef.current) return;
+    const video = videoRef.current;
+    if (!video) return;
+    lastTickRef.current = tick;
+    if (fitSrcRef.current.w !== tick.width || fitSrcRef.current.h !== tick.height || !fitRef.current.w) refit();
+
+    // Turning the phone changes the frame, so taps made on the old frame no longer match.
+    const cal = calibrationRef.current;
+    if (cal.width && (cal.width !== tick.width || cal.height !== tick.height)) {
+      setCal(emptyCalibration(tick.width, tick.height));
+      setStepIndex(0);
+      setLineStart(null);
+      lineStartRef.current = null;
+      if (BUSY.has(stageStateRef.current)) cancelRun(t("The phone was turned during the attempt. Mark the setup again and restart."));
+      if (steps.length && stageStateRef.current === "ready") go("calibrate");
+    }
+    const isPortrait = tick.height > tick.width;
+    if (isPortrait !== portraitRef.current) {
+      portraitRef.current = isPortrait;
+      setPortrait(isPortrait);
+    }
+
+    const now = performance.now();
+    const frames = framesRef.current;
+    frames.push(now);
+    while (frames.length && now - frames[0] > 2000) frames.shift();
+
+    // Pose. While the zoom follows the athlete in a crop, the full frame (the partner, a
+    // second athlete) is checked every third frame to keep the cost near one inference.
+    let poses: Pose[] = [];
+    let inferMs = 0;
+    const engine = engineRef.current;
+    const zoom = zoomRef.current;
+    const tickNo = ++tickNoRef.current;
+    if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
+      try {
+        const result = engine.detect(video, tick.width, tick.height, tick.t);
+        poses = result.poses;
+        inferMs += result.inferenceMs;
+      } catch {
+        poses = [];
+      }
+    }
+    const zoomEngines = zoomEnginesRef.current;
+    if (zoom && zoomEngines && engine) {
+      try {
+        poses = zoom.step(video, tick.width, tick.height, tick.t, poses, zoomEngines);
+        inferMs += zoom.lastMs;
+      } catch {
+        // The full-frame poses stand on their own.
+      }
+    }
+    if (inferMs) {
+      inferRef.current.push(inferMs);
+      if (inferRef.current.length > 30) inferRef.current.shift();
+    }
+    const tracked = pipelineRef.current?.process(poses, tick.t) ?? { athlete: null, raw: null, others: poses, athleteId: null };
+    trackedRef.current = { athlete: tracked.athlete, others: tracked.others };
+
+    let motion: MotionSample | null = null;
+    if (motionRef.current) motion = motionRef.current.sample(video, { x: 0, y: 0, w: tick.width, h: tick.height });
+
+    if (plan.keyFrames) keepRingFrame(ringRef.current, ringIndexRef, plan.keyFrames, plan.keyFrameGapMs ?? RING_MIN_GAP_MS, video, tick);
+
+    const analyzer = analyzerRef.current;
+    const current = stageStateRef.current;
+    if (analyzer) {
+      if (!startedRef.current) {
+        if (goTimeRef.current != null && tick.t >= goTimeRef.current) {
+          analyzer.start(goTimeRef.current);
+          startedRef.current = true;
+          startedAtRef.current = tick.t;
+        } else if (armRequestRef.current) {
+          armRequestRef.current = false;
+          analyzer.start(tick.t);
+          startedRef.current = true;
+          startedAtRef.current = tick.t;
+        }
+      }
+      let precise: PreciseFrame | null = null;
+      if (analyzer.needsPrecise?.(tick.t)) {
+        ensurePrecise();
+        precise = preciseLook(preciseRef.current, video, tick, tracked.athlete);
+      }
+      const tiltNow = tiltRef.current;
+      analyzer.push({
+        t: tick.t,
+        width: tick.width,
+        height: tick.height,
+        athlete: tracked.athlete,
+        raw: tracked.raw,
+        others: tracked.others,
+        athleteId: tracked.athleteId,
+        motion,
+        precise,
+        level: source === "camera" && tiltNow.available ? { pitch: tiltNow.pitch, roll: tiltNow.roll } : null,
+      });
+      for (const event of analyzer.drainEvents()) {
+        if (event.ok) {
+          beep(TONES.good);
+          vibrate(35);
+          setFlash("good");
+        } else {
+          beep(TONES.bad);
+          vibrate([40, 50, 40]);
+          setFlash("bad");
+        }
+      }
+      if (now - viewAtRef.current > 90) {
+        viewAtRef.current = now;
+        setView(analyzer.view(tick.t));
+      }
+      if (current === "running" && startedRef.current) {
+        const maxed = startedAtRef.current != null && tick.t - startedAtRef.current > plan.maxMs;
+        if (analyzer.finished || maxed) {
+          if (plan.start === "countdown") beep(TONES.stop);
+          void finish();
+        }
+      }
+    }
+
+    // Light and speed, twice a second.
+    if (now - lightAtRef.current > 500) {
+      lightAtRef.current = now;
+      setLight(meanLuma(video));
+      setFps(frames.length > 1 ? Math.round(((frames.length - 1) * 1000) / Math.max(1, frames[frames.length - 1] - frames[0])) : 0);
+      if (source === "file") setPosition(video.currentTime);
+    }
+
+    // Uploaded video: slow playback when frames are being skipped, speed up when keeping up.
+    if (source === "file" && current === "running") {
+      const drops = dropsRef.current;
+      drops.push(tick.dropped);
+      if (drops.length > 30) drops.shift();
+      const dropped = drops.reduce((a, b) => a + b, 0);
+      if (dropped > 3 && rateRef.current > 0.2) rateRef.current = Math.max(0.2, rateRef.current * 0.8);
+      else if (dropped === 0 && drops.length === 30 && rateRef.current < 1) rateRef.current = Math.min(1, rateRef.current * 1.1);
+      if (Math.abs(video.playbackRate - rateRef.current) > 0.01) video.playbackRate = rateRef.current;
+    }
+    draw();
+  };
+
+  const active = stage !== "opening" && stage !== "error";
+  useEffect(() => {
+    if (!active) return;
+    const video = videoRef.current;
+    if (!video) return;
+    return startFrameLoop(video, (tick) => onTickRef.current(tick), source === "file" ? "media" : "capture");
+  }, [active, source]);
+
+  // Uploaded video reaches its end: finish with what was seen.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || source !== "file") return;
+    const ended = () => {
+      if (stageStateRef.current === "running") void finish();
+    };
+    video.addEventListener("ended", ended);
+    return () => video.removeEventListener("ended", ended);
+  }, [finish, source]);
+
+  // The app going to the background stops the camera: abandon the attempt rather than miscount.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden" && BUSY.has(stageStateRef.current) && source === "camera") {
+        cancelRun(t("The app was closed during the attempt. Start again."));
+      }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [cancelRun, source, t]);
+
+  // Android back gesture closes the camera instead of leaving the session.
+  useEffect(() => {
+    if (!mounted) return;
+    const marker = { ...(window.history.state ?? {}), avCapture: true };
+    window.history.pushState(marker, "");
+    let popped = false;
+    const onPop = () => {
+      popped = true;
+      onCloseRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      if (!popped && window.history.state?.avCapture) window.history.back();
+    };
+  }, [mounted]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const id = window.setTimeout(() => setFlash(null), 260);
+    return () => window.clearTimeout(id);
+  }, [flash]);
+
+  useEffect(() => {
+    if (!goFlash) return;
+    const id = window.setTimeout(() => setGoFlash(false), 700);
+    return () => window.clearTimeout(id);
+  }, [goFlash]);
+
+  useEffect(
+    () => () => {
+      countdownRef.current?.cancel();
+      silence();
+      void recorderRef.current?.stop();
+      recorderRef.current = null;
+    },
+    [],
+  );
+
+  // ---------- calibration taps ----------
+  function pointToVideo(clientX: number, clientY: number): Vec | null {
+    const stageEl = stageRef.current;
+    const video = videoRef.current;
+    if (!stageEl || !video || !video.videoWidth || !fitRef.current.w) return null;
+    const rect = stageEl.getBoundingClientRect();
+    const p = screenToVideo({ x: clientX - rect.left, y: clientY - rect.top }, fitRef.current);
+    if (p.x < 0 || p.y < 0 || p.x > video.videoWidth || p.y > video.videoHeight) return null;
+    return p;
+  }
+
+  function drawLoupe(clientX: number, clientY: number) {
+    const canvas = loupeRef.current;
+    const video = videoRef.current;
+    const p = pointToVideo(clientX, clientY);
+    if (!canvas || !video) return;
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    const size = canvas.width;
+    g.clearRect(0, 0, size, size);
+    if (!p) return;
+    // Three times the on-screen size around the finger.
+    const srcSize = size / 3 / Math.max(0.05, fitRef.current.scale);
+    g.save();
+    g.beginPath();
+    g.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+    g.clip();
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, size, size);
+    g.drawImage(video, p.x - srcSize / 2, p.y - srcSize / 2, srcSize, srcSize, 0, 0, size, size);
+    g.strokeStyle = "#fbbf24";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(size / 2, size / 2 - 18);
+    g.lineTo(size / 2, size / 2 - 5);
+    g.moveTo(size / 2, size / 2 + 5);
+    g.lineTo(size / 2, size / 2 + 18);
+    g.moveTo(size / 2 - 18, size / 2);
+    g.lineTo(size / 2 - 5, size / 2);
+    g.moveTo(size / 2 + 5, size / 2);
+    g.lineTo(size / 2 + 18, size / 2);
+    g.stroke();
+    g.restore();
+  }
+
+  function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (stageStateRef.current !== "calibrate" || !currentStep) return;
+    (event.target as Element).setPointerCapture?.(event.pointerId);
+    setLoupe({ x: event.clientX, y: event.clientY });
+    requestAnimationFrame(() => drawLoupe(event.clientX, event.clientY));
+  }
+
+  function onPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (!loupe) return;
+    setLoupe({ x: event.clientX, y: event.clientY });
+    drawLoupe(event.clientX, event.clientY);
+  }
+
+  function onPointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    if (!loupe) return;
+    setLoupe(null);
+    const step = currentStep;
+    const video = videoRef.current;
+    const p = pointToVideo(event.clientX, event.clientY);
+    if (!step || !p || !video) return;
+    setNotice("");
+    beep(TONES.mark);
+    vibrate(15);
+    const base = calibrationRef.current.width ? calibrationRef.current : emptyCalibration(video.videoWidth, video.videoHeight);
+    if (step.kind === "mark") {
+      const raw = Number(String(values[step.id] ?? "").replace(",", "."));
+      if (step.editable && !(Number.isFinite(raw) && String(values[step.id] ?? "").trim() !== "")) {
+        setNotice(t("Type the reading at this mark first."));
+        return;
+      }
+      const value = Number.isFinite(raw) && String(values[step.id] ?? "").trim() !== "" ? (step.unit === "m" ? raw * 100 : raw) : step.value ?? 0;
+      const next = { ...base, marks: { ...base.marks, [step.id]: { x: p.x, y: p.y, value } } };
+      setCal(next);
+      advance(next);
+    } else if (!lineStartRef.current) {
+      setLineStart(p);
+      lineStartRef.current = p;
+    } else {
+      const next = { ...base, lines: { ...base.lines, [step.id]: { a: lineStartRef.current, b: p } } };
+      setCal(next);
+      setLineStart(null);
+      lineStartRef.current = null;
+      advance(next);
+    }
+    draw();
+  }
+
+  function advance(next: Calibration) {
+    const remaining = steps.findIndex((s) => (s.kind === "mark" ? !(s.id in next.marks) : !(s.id in next.lines)));
+    if (remaining === -1) {
+      setStepIndex(steps.length);
+      go("ready");
+    } else {
+      setStepIndex(remaining);
+    }
+  }
+
+  function undo() {
+    setNotice("");
+    if (lineStartRef.current) {
+      setLineStart(null);
+      lineStartRef.current = null;
+      draw();
+      return;
+    }
+    const placed = [...steps].reverse().find((s) => (s.kind === "mark" ? s.id in calibration.marks : s.id in calibration.lines));
+    if (!placed) return;
+    const next: Calibration = {
+      ...calibration,
+      marks: Object.fromEntries(Object.entries(calibration.marks).filter(([id]) => id !== placed.id)),
+      lines: Object.fromEntries(Object.entries(calibration.lines).filter(([id]) => id !== placed.id)),
+    };
+    setCal(next);
+    setStepIndex(steps.indexOf(placed));
+    go("calibrate");
+    draw();
+  }
+
+  function recalibrate() {
+    const video = videoRef.current;
+    setCal(emptyCalibration(video?.videoWidth ?? 0, video?.videoHeight ?? 0));
+    setStepIndex(0);
+    setLineStart(null);
+    lineStartRef.current = null;
+    setNotice("");
+    go("calibrate");
+    draw();
+  }
+
+  // ---------- uploaded video: pick the start point ----------
+  function seek(seconds: number) {
+    const video = videoRef.current;
+    if (!video) return;
+    const target = clamp(seconds, 0, Math.max(0, (video.duration || duration) - 0.05));
+    video.currentTime = target;
+    setPosition(target);
+    pipelineRef.current?.reset();
+    zoomRef.current?.reset();
+    buildAnalyzer();
+  }
+
+  // ---------- start ----------
+  async function openSetup() {
+    await unlockAudio();
+    if (plan.level) void requestTiltPermission();
+    if (steps.length && !isComplete(steps, calibrationRef.current)) {
+      const first = steps.findIndex((s) => (s.kind === "mark" ? !(s.id in calibration.marks) : !(s.id in calibration.lines)));
+      setStepIndex(Math.max(0, first));
+      go("calibrate");
+    } else {
+      go("ready");
+    }
+  }
+
+  async function begin() {
+    await unlockAudio();
+    const video = videoRef.current;
+    if (!video) return;
+    setNotice("");
+    // Keep an analyzer that has been watching the setup (it learns the start pose), but never reuse one.
+    if (!analyzerRef.current || startedRef.current) buildAnalyzer();
+    finishingRef.current = false;
+    startedRef.current = false;
+    goTimeRef.current = null;
+    ringRef.current = [];
+    ringIndexRef.current = 0;
+
+    if (source === "file") {
+      rateRef.current = 0.5;
+      dropsRef.current = [];
+      video.playbackRate = 0.5;
+      armRequestRef.current = true;
+      go("running");
+      await video.play().catch(() => undefined);
+      return;
+    }
+
+    if (recordClip && streamRef.current) {
+      recorderRef.current = startClip(streamRef.current);
+      setRecording(!!recorderRef.current);
+      if (recorderRef.current && announcement) {
+        go("announce");
+        await new Promise((resolve) => window.setTimeout(resolve, ANNOUNCE_MS));
+        if (stageStateRef.current !== "announce") return;
+      }
+    }
+
+    if (plan.start === "countdown") {
+      go("countdown");
+      setCountLeft(3);
+      const run = countdown(3, (left) => {
+        if (stageStateRef.current !== "countdown") return;
+        setCountLeft(left);
+        if (left === 0) {
+          setGoFlash(true);
+          go("running");
+        }
+      });
+      countdownRef.current = run;
+      goTimeRef.current = run.go;
+    } else {
+      armRequestRef.current = true;
+      go("running");
+    }
+  }
+
+  if (!mounted) return null;
+
+  // ---------- view ----------
+  const engine = engineRef.current;
+  const avgInfer = inferRef.current.length ? Math.round(inferRef.current.reduce((a, b) => a + b, 0) / inferRef.current.length) : 0;
+  const levelOk = !plan.level || !tilt.available ? null : tilt.pitch <= 2.5 && tilt.roll <= 2.5;
+  const lightOk = light == null ? null : light > 45 && light < 230;
+  const speedOk = !plan.pose || modelState !== "ready" || fps === 0 ? null : fps >= 12;
+  const chips: Array<Check & { params?: Record<string, string | number> }> = [
+    ...(view?.checks ?? []),
+    ...(plan.level && source === "camera"
+      ? [
+          tilt.available
+            ? { id: "level", label: "Phone level ({deg}°)", params: { deg: Math.round(Math.max(tilt.pitch, tilt.roll)) }, ok: levelOk }
+            : { id: "level", label: "Phone level", ok: null },
+        ]
+      : []),
+    { id: "light", label: light != null && light <= 45 ? "Too dark" : light != null && light >= 230 ? "Too bright" : "Light", ok: lightOk },
+    ...(plan.pose ? [{ id: "speed", label: fps ? "{fps} fps" : "Speed", params: { fps }, ok: speedOk }] : []),
+  ];
+  const wrongWay = source === "camera" && plan.orientation === "landscape" && portrait;
+  const running = stage === "running" || stage === "countdown" || stage === "announce";
+  const analyzerReady = analyzerVersion >= 0 && !!analyzerRef.current;
+  const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady;
+  const promptStep = stage === "calibrate" ? currentStep : null;
+  const showReadout = !!view && (stage === "ready" || stage === "running" || stage === "finishing");
+  const lowFps = speedOk === false && (stage === "ready" || stage === "running");
+
+  let underLabel = "";
+  if (modelState === "loading") underLabel = t("Loading pose model…");
+  else if (modelState === "failed") underLabel = t("Pose model failed");
+  else if (source === "file") underLabel = t("Analyse from here");
+  else underLabel = plan.start === "countdown" ? t("Start · 3-2-1 GO") : t("Start, then the athlete goes");
+
+  return createPortal(
+    <div
+      className={`capture${flash ? ` flash-${flash}` : ""}${portrait ? " is-portrait" : " is-landscape"}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${title} · ${t("camera")}`}
+    >
+      <div
+        className={`capture-stage${stage === "calibrate" ? " is-marking" : ""}`}
+        ref={stageRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={() => setLoupe(null)}
+      >
+        <video ref={videoRef} playsInline muted autoPlay={!file} />
+        <canvas ref={overlayRef} className="capture-overlay" aria-hidden="true" />
+      </div>
+      {loupe ? (
+        <canvas
+          ref={loupeRef}
+          className="capture-loupe"
+          width={160}
+          height={160}
+          style={{
+            left: clamp(loupe.x - 80, 8, window.innerWidth - 168),
+            top: loupe.y - 200 < 8 ? loupe.y + 40 : loupe.y - 200,
+          }}
+          aria-hidden="true"
+        />
+      ) : null}
+
+      <header className="capture-top">
+        <button className="cam-close" type="button" onClick={onClose} aria-label={t("Close camera")}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M7 7l10 10M17 7L7 17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        </button>
+        <div className="capture-title">
+          <p>{title}</p>
+          <span>
+            {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
+            {engine ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}` : ""}
+          </span>
+        </div>
+        {recording ? <span className="rec-dot">{t("REC")}</span> : null}
+      </header>
+
+      {stage !== "setup" && stage !== "opening" && stage !== "error" && stage !== "finishing" ? (
+        <ul className="capture-chips" aria-label={t("Readiness")}>
+          {chips.map((chip) => (
+            <li key={chip.id} className={chip.ok == null ? "" : chip.ok ? "is-ok" : "is-bad"}>
+              {t(chip.label, chip.params)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {wrongWay && stage !== "error" ? <p className="capture-banner">{t("Turn the phone sideways for this test.")}</p> : null}
+      {!wrongWay && lowFps ? <p className="capture-banner is-soft">{t("This phone is running slowly. Close other apps or use a better-lit spot.")}</p> : null}
+
+      {showReadout && view ? (
+        <div className="capture-readout" aria-live="polite">
+          <b>{view.primary}</b>
+          {view.unit ? <i>{t(view.unit)}</i> : null}
+          <span>{t(view.caption, view.captionParams)}</span>
+          {view.gauge != null && stage === "running" ? (
+            <span className="capture-gauge" aria-hidden="true">
+              <span style={{ height: `${Math.round(clamp(view.gauge, 0, 1) * 100)}%` }} />
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {stage === "countdown" && countLeft != null && countLeft > 0 ? (
+        <div className="capture-count" aria-live="assertive" key={countLeft}>
+          {countLeft}
+        </div>
+      ) : null}
+      {goFlash ? <div className="capture-count is-go">{t("GO")}</div> : null}
+
+      {view?.cue && stage === "running" ? (
+        <p className={`capture-cue tone-${view.cue.tone}`} key={view.cue.at}>
+          {t(view.cue.text)}
+        </p>
+      ) : null}
+
+      {notice && (stage === "ready" || stage === "calibrate") ? <p className="capture-cue tone-warn">{notice}</p> : null}
+
+      {stage === "announce" ? (
+        <div className="capture-card capture-announce" role="status">
+          <p className="capture-card-kicker">{t("Recording")}</p>
+          <p className="capture-card-title">{t("Say this out loud")}</p>
+          <p className="capture-announce-line">{announcement}</p>
+          <span className="capture-progress" aria-hidden="true">
+            <span style={{ animationDuration: `${ANNOUNCE_MS}ms` }} />
+          </span>
+        </div>
+      ) : null}
+
+      {stage === "opening" ? <p className="capture-status">{source === "file" ? t("Opening the video…") : t("Opening the camera…")}</p> : null}
+
+      {stage === "error" ? (
+        <div className="capture-card" role="alert">
+          <p className="capture-card-title">{source === "file" ? t("Video unavailable") : t("Camera unavailable")}</p>
+          <p>{error}</p>
+          <div className="capture-actions">
+            <button className="cam-primary" type="button" onClick={onClose}>
+              {t("Close")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {stage === "setup" ? (
+        <div className="capture-card capture-setup">
+          <p className="capture-card-kicker">{t("Set up")}</p>
+          <SetupDiagram kind={plan.diagram} />
+          <p className="capture-card-title">{t(plan.placement)}</p>
+          <ol>
+            {plan.setup.map((line) => (
+              <li key={line}>{t(line)}</li>
+            ))}
+          </ol>
+          {fileNote ? <p className="capture-warn">{fileNote}</p> : null}
+          {modelState === "failed" ? <p className="capture-warn">{t("The pose model did not load on this phone. Close and enter the result by hand.")}</p> : null}
+          <div className="capture-actions">
+            <button className="cam-primary" type="button" onClick={() => void openSetup()}>
+              {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {promptStep ? (
+        <div className={`capture-card capture-calibrate${cardTop ? " is-top" : ""}`}>
+          <div className="capture-calibrate-head">
+            <p className="capture-card-kicker">{t("Step {n} of {total}", { n: stepIndex + 1, total: steps.length })}</p>
+            <button className="cam-mini" type="button" onClick={() => setCardTop((v) => !v)} aria-label={t("Move this card")}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 4v16M7 9l5-5 5 5M7 15l5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
+          <p className="capture-card-title">
+            {t(promptStep.prompt)}
+            {promptStep.kind === "line" ? ` · ${lineStart ? t("tap the far end") : t("tap the near end")}` : ""}
+          </p>
+          {promptStep.kind === "mark" && promptStep.editable ? (
+            <label className="capture-value">
+              <span>{t("Reading at this mark")}</span>
+              <input
+                inputMode="decimal"
+                enterKeyHint="done"
+                value={values[promptStep.id] ?? ""}
+                onChange={(event) => setValues((current) => ({ ...current, [promptStep.id]: event.target.value }))}
+              />
+              <span>{promptStep.unit ?? "cm"}</span>
+            </label>
+          ) : null}
+          <p className="capture-hint">{t("Touch and hold to zoom, lift to place.")}</p>
+          <div className="capture-actions">
+            <button
+              className="cam-text"
+              type="button"
+              onClick={undo}
+              disabled={!lineStart && !Object.keys(calibration.marks).length && !Object.keys(calibration.lines).length}
+            >
+              {t("Undo")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {source === "file" && stage === "ready" && duration > 0 ? (
+        <div className="capture-scrub">
+          <span>{t("Move to the start of the attempt, then press start.")}</span>
+          <div>
+            <button className="cam-mini" type="button" onClick={() => seek(position - 1 / 30)} aria-label={t("Back one frame")}>
+              ‹
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={duration}
+              step={1 / 30}
+              value={position}
+              onChange={(event) => seek(Number(event.target.value))}
+              aria-label={t("Start point")}
+            />
+            <button className="cam-mini" type="button" onClick={() => seek(position + 1 / 30)} aria-label={t("Forward one frame")}>
+              ›
+            </button>
+            <output>{position.toFixed(2)} s</output>
+          </div>
+        </div>
+      ) : null}
+
+      <footer className="capture-bottom">
+        {stage === "ready" ? (
+          <>
+            {steps.length ? (
+              <button className="cam-text" type="button" onClick={recalibrate}>
+                {t("Re-mark")}
+              </button>
+            ) : (
+              <span className="capture-spacer" />
+            )}
+            <button className="cam-shutter" type="button" disabled={!canStart} onClick={() => void begin()} aria-label={t("Start")}>
+              <span />
+            </button>
+            <span className="capture-under">{underLabel}</span>
+          </>
+        ) : running ? (
+          <>
+            <button className="cam-text" type="button" onClick={() => cancelRun()}>
+              {t("Cancel")}
+            </button>
+            <button
+              className="cam-shutter is-on"
+              type="button"
+              onClick={() => (stage === "running" ? void finish() : cancelRun())}
+              aria-label={t("Stop")}
+            >
+              <span />
+            </button>
+            <span className="capture-under">{stage === "running" ? t("Stop and score") : t("Stop")}</span>
+          </>
+        ) : stage === "finishing" ? (
+          <p className="capture-status is-inline">{t("Working out the result…")}</p>
+        ) : null}
+      </footer>
+
+      {calibrated && steps.length && stage === "ready" ? (
+        <p className="capture-scale">
+          {steps
+            .filter((s) => s.kind === "mark")
+            .map((s) => `${t(s.tag)} ${formatReading(calibration.marks[s.id]?.value ?? 0, s.unit)}`)
+            .join(" · ")}
+        </p>
+      ) : null}
+    </div>,
+    document.body,
+  );
+}
+
+// ---------- helpers ----------
+
+/** Full model + mask on one frame, matched to the tracked athlete. */
+function preciseLook(engine: PoseEngine | null, video: HTMLVideoElement, tick: FrameTick, athlete: Pose | null): PreciseFrame | null {
+  if (!engine) return null;
+  const canvas = scratchCanvas(tick.width, tick.height);
+  const g = canvas.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  g.drawImage(video, 0, 0, tick.width, tick.height);
+  let result;
+  try {
+    result = engine.detect(canvas, tick.width, tick.height);
+  } catch {
+    return null;
+  }
+  let index = 0;
+  if (athlete && result.poses.length > 1) {
+    const c = poseCentre(athlete);
+    let best = Infinity;
+    result.poses.forEach((pose, i) => {
+      const d = dist(poseCentre(pose), c);
+      if (d < best) {
+        best = d;
+        index = i;
+      }
+    });
+  }
+  const rgba = g.getImageData(0, 0, tick.width, tick.height).data;
+  const grey = new Uint8ClampedArray(tick.width * tick.height);
+  for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+  return { pose: result.poses[index] ?? null, mask: result.masks[index] ?? null, grey };
+}
+
+let scratch: HTMLCanvasElement | null = null;
+function scratchCanvas(w: number, h: number): HTMLCanvasElement {
+  if (!scratch) scratch = document.createElement("canvas");
+  if (scratch.width !== w) scratch.width = w;
+  if (scratch.height !== h) scratch.height = h;
+  return scratch;
+}
+
+let lumaCanvas: HTMLCanvasElement | null = null;
+/** Mean brightness 0..255 from a 32×18 copy of the frame. */
+function meanLuma(video: HTMLVideoElement): number | null {
+  if (!video.videoWidth) return null;
+  if (!lumaCanvas) {
+    lumaCanvas = document.createElement("canvas");
+    lumaCanvas.width = 32;
+    lumaCanvas.height = 18;
+  }
+  const g = lumaCanvas.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  try {
+    g.drawImage(video, 0, 0, 32, 18);
+    const data = g.getImageData(0, 0, 32, 18).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    return sum / (data.length / 4);
+  } catch {
+    return null;
+  }
+}
+
+/** Long side of the kept frames; 640 px keeps a 40-frame ring under ~40 MB in portrait. */
+const RING_LONG_SIDE = 640;
+/** At 60 fps every other frame is enough for an evidence still, and the ring covers twice as long. Plans can ask for more. */
+const RING_MIN_GAP_MS = 30;
+
+/** Keeps the last few frames at low resolution so the decisive one can be shown afterwards. */
+function keepRingFrame(
+  ring: RingFrame[],
+  index: { current: number },
+  size: number,
+  gapMs: number,
+  video: HTMLVideoElement,
+  tick: FrameTick,
+) {
+  const newest = index.current > 0 ? ring[(index.current - 1) % size] : null;
+  if (newest && tick.t - newest.t < Math.max(RING_MIN_GAP_MS, gapMs) && tick.t >= newest.t) return;
+  const scale = Math.min(1, RING_LONG_SIDE / Math.max(1, tick.width, tick.height));
+  const w = Math.round(tick.width * scale);
+  const h = Math.round(tick.height * scale);
+  let slot = ring[index.current % size];
+  if (!slot) {
+    slot = { t: 0, canvas: document.createElement("canvas") };
+    ring[index.current % size] = slot;
+  }
+  if (slot.canvas.width !== w) slot.canvas.width = w;
+  if (slot.canvas.height !== h) slot.canvas.height = h;
+  slot.canvas.getContext("2d")?.drawImage(video, 0, 0, w, h);
+  slot.t = tick.t;
+  index.current += 1;
+}
+
+/** Evidence still: the decisive frame (or the last one) with the analyzer's marks drawn on it. */
+function renderKeyFrame(
+  video: HTMLVideoElement | null,
+  ring: RingFrame[],
+  at: number | null,
+  analyzer: Analyzer | null,
+  athlete: Pose | null,
+): string | null {
+  if (!video || !video.videoWidth) return null;
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
+  let source: CanvasImageSource = video;
+  let frameT: number | null = null;
+  let fromRing = false;
+  if (at != null && ring.length) {
+    let best: RingFrame | null = null;
+    for (const frame of ring) if (!best || Math.abs(frame.t - at) < Math.abs(best.t - at)) best = frame;
+    if (best && Math.abs(best.t - at) < 400) {
+      source = best.canvas;
+      frameT = best.t;
+      fromRing = true;
+    }
+  }
+  const scale = Math.min(1, 960 / Math.max(srcW, srcH));
+  const w = Math.round(srcW * scale);
+  const h = Math.round(srcH * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  try {
+    g.drawImage(source, 0, 0, w, h);
+  } catch {
+    return null;
+  }
+  const painter: Painter = canvasPainter(g, { scale, ox: 0, oy: 0, w, h }, 1);
+  if (athlete && !fromRing) drawSkeleton(painter, athlete, "good");
+  try {
+    analyzer?.draw?.(painter, frameT ?? Number.MAX_SAFE_INTEGER);
+  } catch {
+    // Annotations are optional.
+  }
+  try {
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return null;
+  }
+}

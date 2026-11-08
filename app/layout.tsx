@@ -1,11 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope } from "next/font/google";
 import { Press } from "@/components/Press";
+import { LanguageProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/lib/store";
 import "./globals.css";
 
 const manrope = Manrope({
-  subsets: ["latin"],
+  subsets: ["latin", "latin-ext"],
   weight: ["400", "500", "600", "700"],
   display: "swap",
 });
@@ -30,12 +31,24 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        {process.env.NODE_ENV === "production" ? (
+          <meta httpEquiv="Content-Security-Policy" content="connect-src 'self' blob: data:" />
+        ) : null}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{if(localStorage.getItem("athletevision.theme")==="sun")document.documentElement.setAttribute("data-theme","sun")}catch(e){}`,
+          }}
+        />
+      </head>
       <body className={manrope.className}>
-        <StoreProvider>
-          <Press />
-          {children}
-        </StoreProvider>
+        <LanguageProvider>
+          <StoreProvider>
+            <Press />
+            {children}
+          </StoreProvider>
+        </LanguageProvider>
       </body>
     </html>
   );

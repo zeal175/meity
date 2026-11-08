@@ -1,5 +1,9 @@
 # AthleteVision measurement diagnostic
 
+> **Historical.** This report describes the earlier manual-entry prototype (before November 2026).
+> The current state is in [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md) and
+> [TECHNICAL_DOCUMENTATION.md](./TECHNICAL_DOCUMENTATION.md).
+
 ## Scope and evidence
 
 This report traces the current root-project routes and local measurement pipeline. Reviewed code

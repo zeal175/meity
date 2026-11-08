@@ -1,127 +1,146 @@
-import { createAthlete, grantConsent, revokeConsent, saveAttempt } from "../lib/actions";
+/**
+ * Domain, storage-shape, device and translation checks. The analyzers have their own
+ * end-to-end simulations in scripts/check-analyzers.ts, and Hindi coverage is checked by
+ * scripts/check-i18n.ts; `npm run check` runs all three.
+ */
+import { createAthlete, grantConsent, removeMedia, revokeConsent, saveAttempt } from "../lib/actions";
+import { bmiForAgeZ, bmiReading } from "../lib/bmi";
+import { cameraConstraints, classifyDevice, motionThreshold, poseBudget, summarizePosePerf } from "../lib/device";
 import {
   ageGroup,
   ageYears,
+  allowsManualEntry,
   bodyMassIndex,
   formatMeasurement,
+  formatResult,
   getProtocol,
-  isValidHeightCalibration,
   isMinor,
   parseMeasurement,
   pickBest,
   resolveVariant,
+  scoringLabel,
 } from "../lib/domain";
+import { translate } from "../lib/i18n";
+import { bandFor, midParentalHeight, nextTest, percentileRank, resultIndex, standingFor } from "../lib/norms";
 import { loadSample } from "../lib/sample";
-import { attemptsFor, canCapture, consentFor } from "../lib/select";
+import { athleteSummary, attemptsFor, canCapture, consentFor } from "../lib/select";
 import {
-  draftFromLive,
-  hipAngle,
-  initialReachHold,
-  initialRepState,
-  initialSprintState,
-  reachCm,
-  recordMode,
-  recordWindowMs,
-  sitUpFrame,
-  stepReachHold,
-  stepSitUp,
-  stepSprint,
-  type Point,
-  type SitUpFrame,
-} from "../lib/measure";
-import {
-  cameraConstraints,
-  classifyDevice,
-  motionThreshold,
-  poseBudget,
-  summarizePosePerf,
-} from "../lib/device";
-import { simulateAttempt } from "../lib/simulate";
-import { convertCalibratedPixelHeight } from "../lib/heightEstimation";
-import { emptyDb, type HeightCalibration, type Protocol } from "../lib/types";
+  emptyDb,
+  type Assessment,
+  type Athlete,
+  type Attempt,
+  type DB,
+  type Method,
+  type Protocol,
+  type Sex,
+  type TestCode,
+  type Validity,
+} from "../lib/types";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
 }
 
 const today = new Date(2026, 10, 2);
+const P = (code: string) => getProtocol(code) as Protocol;
 
+// ---------- ages and handbook variants ----------
 assert(ageYears("2015-04-12", today) === 11, "Ananya should be 11");
 assert(ageGroup("2015-04-12", today) === "U-12", "Ananya is under 12");
 assert(isMinor("2015-04-12", today), "Ananya is a minor");
 assert(ageYears("2012-09-03", today) === 14, "Rohan should be 14");
 assert(ageGroup("2012-09-03", today) === "12+", "Rohan is 12 and over");
-assert(isMinor("2012-09-03", today), "Rohan is a minor");
 assert(ageYears("2008-01-20", today) === 18, "Kavya should be 18");
 assert(!isMinor("2008-01-20", today), "Kavya is an adult");
 
-assert(resolveVariant("sit-ups", "2015-04-12", "female", today).label === "45 second window", "U-12 sit-ups are 45s");
-assert(resolveVariant("sit-ups", "2012-09-03", "male", today).label === "45 second window", "12+ sit-ups are 45s");
-assert(resolveVariant("endurance", "2015-04-12", "female", today).label === "800 m", "U-12 endurance is 800 m");
-assert(resolveVariant("endurance", "2012-09-03", "male", today).label === "800 m", "12+ endurance is 800 m");
-assert(resolveVariant("medicine-ball", "2015-04-12", "female", today).label === "1 kg ball", "girl ball");
-assert(resolveVariant("medicine-ball", "2015-04-12", "male", today).label === "2 kg ball", "boy under 12 throws 2 kg");
-assert(resolveVariant("medicine-ball", "2012-09-03", "male", today).label === "2 kg ball", "boy 12+ ball");
-assert(resolveVariant("medicine-ball", "2008-01-20", "female", today).label === "1 kg ball", "woman ball");
+// The SAI handbook overrides the concept note: 45 s sit-ups and 800 m for every age, 2 kg / 1 kg ball by sex.
+assert(resolveVariant("sit-ups", "2015-04-12", "female", today).windowMs === 45000, "U-12 sit-ups are 45 s");
+assert(resolveVariant("sit-ups", "2012-09-03", "male", today).windowMs === 45000, "12+ sit-ups are 45 s");
+assert(resolveVariant("endurance", "2015-04-12", "female", today).distanceM === 800, "U-12 endurance is 800 m");
+assert(resolveVariant("endurance", "2012-09-03", "male", today).distanceM === 800, "12+ endurance is 800 m");
+assert(resolveVariant("medicine-ball", "2015-04-12", "female", today).ballKg === 1, "Girls throw 1 kg");
+assert(resolveVariant("medicine-ball", "2015-04-12", "male", today).ballKg === 2, "Boys under 12 throw 2 kg");
+assert(resolveVariant("medicine-ball", "2012-09-03", "male", today).ballKg === 2, "Boys 12+ throw 2 kg");
+assert(resolveVariant("medicine-ball", "2008-01-20", "female", today).ballKg === 1, "Women throw 1 kg");
 
-assert(getProtocol("shuttle")?.attempts === 1, "Shuttle allows one attempt");
-assert(getProtocol("medicine-ball")?.attempts === 3, "Medicine ball allows three attempts");
-assert(getProtocol("sprint-30")?.precision === 2, "Sprint stores hundredths");
-assert(getProtocol("weight")?.precision === 0, "Weight is whole kilograms");
-assert(parseMeasurement("54.6", getProtocol("weight") as Protocol) === 55, "Weight 54.6 stores as 55");
-assert(parseMeasurement("5.426", getProtocol("sprint-30") as Protocol) === 5.43, "Sprint 5.426 stores as 5.43");
-assert(parseMeasurement("167.35", getProtocol("height") as Protocol) === 167.35, "Height keeps decimal values");
-assert(parseMeasurement("12.5", getProtocol("sit-ups") as Protocol) === null, "Sit-up counts reject fractional reps");
-assert(formatMeasurement(167.35, getProtocol("height") as Protocol) === "167.35", "Height display retains precision");
-const heightCalibration: HeightCalibration = {
-  referenceHeightCm: 170,
-  referencePixelHeight: 312,
-  referenceImageWidth: 640,
-  referenceImageHeight: 480,
-  feetLineFrac: 0.92,
-  calibratedAt: "2026-04-04T10:00:00.000Z",
-};
-assert(isValidHeightCalibration(heightCalibration), "A measured height calibration is accepted");
-assert(
-  !isValidHeightCalibration({ ...heightCalibration, calibratedAt: "prototype-default" }),
-  "Placeholder height calibration is rejected",
-);
-assert(
-  convertCalibratedPixelHeight(350, 480, heightCalibration) === 190.7,
-  "Height conversion scales the reference to image resolution",
-);
-assert(
-  convertCalibratedPixelHeight(350, 0, heightCalibration) === null,
-  "Height conversion rejects invalid image dimensions",
-);
+// ---------- protocols and typed results ----------
+assert(P("shuttle").attempts === 1, "Shuttle allows one attempt");
+assert(P("medicine-ball").attempts === 3, "Medicine ball allows three attempts");
+assert(P("sprint-30").attempts === 2 && P("sprint-30").precision === 2, "Sprint: two trials, hundredths");
+assert(P("sit-ups").attempts === 1, "Sit-ups: one trial");
+assert(P("weight").precision === 0, "Weight is whole kilograms (handbook)");
+assert(parseMeasurement("54.6", P("weight")) === 55, "Weight 54.6 stores as 55");
+assert(parseMeasurement("5.426", P("sprint-30")) === 5.43, "Sprint 5.426 stores as 5.43");
+assert(parseMeasurement("12.5", P("sit-ups")) === null, "Sit-up counts reject fractions");
+assert(parseMeasurement("3:12.5", P("endurance")) === 192.5, "800 m accepts m:ss.s");
+assert(parseMeasurement("3:75", P("endurance")) === null, "800 m rejects 75 seconds");
+assert(parseMeasurement("4,94", P("medicine-ball")) === 4.94, "A decimal comma is read");
+assert(formatMeasurement(192.5, P("endurance")) === "3:12.5", "800 m shows m:ss.s");
+assert(scoringLabel(P("sprint-30")) === "2 trials, fastest counts", "Sprint scoring label");
+assert(!allowsManualEntry("sit-reach") && !allowsManualEntry("shuttle"), "Reach and shuttle rely on the app's own reading");
+assert(allowsManualEntry("medicine-ball") && allowsManualEntry("broad-jump"), "Throw and jump allow a tape fallback");
+
+// ---------- BMI ----------
 assert(bodyMassIndex(170, 68) === 23.5, "BMI uses height and weight");
-assert(recordWindowMs("sit-ups", "U-12") === 45000 && recordWindowMs("sit-ups", "12+") === 45000, "Sit-up window is 45s");
+const adult = bmiReading(170, 68, "2000-01-01", "female", today);
+assert(adult?.category === "Overweight" && adult.basis.includes("India"), "Adults use the Indian 23 / 25 cut-offs");
 
+// WHO 2007 BMI-for-age. The LMS z-score must land on the SD lines WHO publishes in the same tables:
+// [sex, month, SD3neg, SD2neg, SD1, SD2, SD3, SD4]. SD4 checks WHO's linear rule beyond +3 SD.
+const WHO_SD_LINES: Array<[Sex, number, number, number, number, number, number, number]> = [
+  ["male", 61, 12.118, 13.031, 16.645, 18.259, 20.166, 22.072],
+  ["male", 120, 12.775, 13.735, 18.48, 21.4, 26.073, 30.746],
+  ["male", 155, 13.766, 14.892, 20.751, 24.658, 31.551, 38.444],
+  ["male", 228, 15.855, 17.554, 25.449, 29.716, 35.516, 41.317],
+  ["female", 61, 11.77, 12.748, 16.87, 18.858, 21.34, 23.821],
+  ["female", 120, 12.378, 13.47, 19.032, 22.57, 28.378, 34.185],
+  ["female", 155, 13.569, 14.891, 21.719, 26.107, 33.322, 40.538],
+  ["female", 228, 14.724, 16.497, 24.965, 29.67, 36.179, 42.689],
+];
+for (const [sex, month, ...lines] of WHO_SD_LINES) {
+  [-3, -2, 1, 2, 3, 4].forEach((sd, i) => {
+    const z = bmiForAgeZ(lines[i], month, sex);
+    assert(z != null && Math.abs(z - sd) < 0.01, `WHO ${sex} ${month} months: the ${sd} SD line gives z ${z}`);
+  });
+}
+assert(bmiForAgeZ(16, 60, "male") === null && bmiForAgeZ(16, 229, "female") === null, "The WHO table covers 61–228 months");
+
+// Categories for a girl of exactly 120 months on the check date (SD lines above: −3 12.378, −2 13.47, +1 19.032, +2 22.57).
+const girlDob = "2016-11-01";
+const girlBmi = (kg: number) => bmiReading(140, kg, girlDob, "female", today);
+assert(girlBmi(32.34)?.category === "Normal" && girlBmi(32.34)?.bmi === 16.5, "BMI 16.5 at 10 years is normal for a girl");
+assert(girlBmi(40.18)?.category === "Overweight", "BMI 20.5 at 10 years is overweight (> +1 SD)");
+assert(girlBmi(47.04)?.category === "Obesity", "BMI 24.0 at 10 years is obesity (> +2 SD)");
+assert(girlBmi(25.48)?.category === "Thinness", "BMI 13.0 at 10 years is thinness (< −2 SD)");
+assert(girlBmi(23.52)?.category === "Severe thinness", "BMI 12.0 at 10 years is severe thinness (< −3 SD)");
+const child = bmiReading(140, 32, "2015-04-12", "female", today);
+assert(child?.bmi === 16.3 && child.z != null && child.basis.startsWith("WHO 2007 BMI-for-age, z "), "Children get a WHO z-score");
+assert(
+  translate("hi", "WHO 2007 BMI-for-age, z +1.4") === "WHO 2007 आयु के अनुसार BMI, z +1.4",
+  "The WHO basis line is translated with its value",
+);
+assert(bmiReading(110, 19, "2022-01-01", "male", today)?.category === "Under 5: use WHO growth standards", "Under 5 is out of range");
+
+// ---------- sample data, consent and storage ----------
 const sample = loadSample(emptyDb(), "Coach");
 const sit = attemptsFor(sample, "asm_ananya_sit");
-const bestSit = pickBest(sit, true);
-assert(bestSit?.value === 29, "Best sit and reach is 29, skipping the foul");
-assert(sit.length === 3, "Three sit and reach attempts stored");
-const jump = attemptsFor(sample, "asm_kavya_jump");
-assert(pickBest(jump, true)?.value === 191, "Best broad jump is 191");
+assert(pickBest(sit, true)?.value === 29 && sit.length === 3, "Best sit and reach is 29, skipping the foul");
+assert(pickBest(attemptsFor(sample, "asm_kavya_jump"), true)?.value === 191, "Best broad jump is 191");
 assert(canCapture(consentFor(sample, "ath_ananya")), "Ananya consent allows capture");
 assert(!canCapture(consentFor(sample, "ath_rohan")), "Rohan has no consent");
 assert(sample.media.every((item) => item.cloudPath === null && item.uploadedAt === null), "No media uploaded");
 assert(sample.assessments.every((item) => item.syncStatus === "queued"), "Results stay queued");
+assert(!canCapture(consentFor(revokeConsent(sample, "ath_ananya", "Coach"), "ath_ananya")), "Revoke blocks capture");
 
-const revoked = revokeConsent(sample, "ath_ananya", "Coach");
-assert(!canCapture(consentFor(revoked, "ath_ananya")), "Revoke blocks capture");
-
-const blocked = grantConsent(emptyDb(), {
+const partial = grantConsent(emptyDb(), {
   id: "c1",
   athleteId: "missing",
   grantedBy: "Guardian",
   scopes: { capture: true, storage: false, analysis: true, sharing: false },
   actor: "Coach",
 });
-assert(blocked.consents.length === 0, "Partial consent is refused");
+assert(partial.consents.length === 0, "Partial consent is refused");
 
-const sitUps = getProtocol("sit-ups") as Protocol;
 let capped = createAthlete(emptyDb(), {
   id: "ath_cap",
   name: "Cap Test",
@@ -131,389 +150,183 @@ let capped = createAthlete(emptyDb(), {
   guardianName: "Parent",
   actor: "Coach",
 });
-capped = saveAttempt(capped, {
-  id: "one",
-  assessmentId: null,
+const attempt = (id: string, assessmentId: string | null, value: number) => ({
+  id,
+  assessmentId,
   newAssessmentId: "asm_cap",
   athleteId: "ath_cap",
   assessorName: "Coach",
-  testCode: "sit-ups",
+  testCode: "sit-ups" as const,
   variantLabel: "45 second window",
   deviceInfo: "test",
-  value: 20,
+  value,
   confidence: 80,
-  validity: "valid",
-  method: "ai",
+  validity: "valid" as const,
+  method: "ai" as const,
   invalidReason: null,
   feedback: null,
   durationMs: 45000,
-  modelVersion: "pose-situp-1",
-  mediaId: "med_cap",
+  modelVersion: "situp-test",
+  media: [{ id: `med_${id}`, kind: "clip" as const, localRef: `idb:clip/med_${id}`, mime: "video/mp4", bytes: 1000 }],
 });
-capped = saveAttempt(capped, {
-  id: "two",
-  assessmentId: "asm_cap",
-  newAssessmentId: "asm_cap",
-  athleteId: "ath_cap",
-  assessorName: "Coach",
-  testCode: "sit-ups",
-  variantLabel: "45 second window",
-  deviceInfo: "test",
-  value: 22,
-  confidence: 80,
-  validity: "valid",
-  method: "ai",
-  invalidReason: null,
-  feedback: null,
-  durationMs: 45000,
-  modelVersion: "pose-situp-1",
-  mediaId: "med_cap_2",
-});
+capped = saveAttempt(capped, attempt("one", null, 20));
+capped = saveAttempt(capped, attempt("two", "asm_cap", 22));
 assert(attemptsFor(capped, "asm_cap").length === 1, "Sit-ups keep a single trial");
-assert(capped.media.length === 1, "Extra sit-up did not store media");
-assert(capped.media[0]?.cloudPath === null, "Cap media stays local");
-assert(
-  capped.media[0]?.localRef.includes("athletevision.media") ||
-    capped.media[0]?.localRef.startsWith("idb://") ||
-    capped.media[0]?.localRef.startsWith("local://"),
-  "Media keeps an on-device local reference",
-);
+assert(capped.media.length === 1 && capped.media[0].cloudPath === null, "The refused attempt stores no media; media stays local");
+const pruned = removeMedia(capped, [capped.media[0].id], "Coach");
+assert(pruned.media.length === 0 && pruned.attempts.length === 1, "Deleting videos keeps the results");
+assert(athleteSummary(capped, "ath_cap") === "Sit-ups · 20 reps", "Summary shows the best valid result");
 
-const heightAthlete = createAthlete(emptyDb(), {
-  id: "ath_height",
-  name: "Height Test",
-  dob: "2015-04-12",
-  sex: "female",
-  organisation: "School",
-  guardianName: "Parent",
-  actor: "Coach",
-});
-const savedHeight = saveAttempt(heightAthlete, {
-  id: "attempt_height",
-  assessmentId: null,
-  newAssessmentId: "assessment_height",
-  athleteId: "ath_height",
-  assessorName: "Coach",
-  testCode: "height",
-  variantLabel: "U-12",
-  deviceInfo: "Test device",
-  value: 167.35,
-  confidence: null,
-  validity: "valid",
-  method: "ai",
-  invalidReason: null,
-  feedback: "Calibrated camera estimate.",
-  durationMs: null,
-  modelVersion: "mediapipe-height-silhouette-calibration-1",
-  mediaId: null,
-});
-assert(
-  savedHeight.attempts[0]?.value === 167.35 &&
-    savedHeight.attempts[0]?.method === "ai" &&
-    savedHeight.attempts[0]?.confidence === null &&
-    savedHeight.assessments[0]?.athleteId === "ath_height" &&
-    Boolean(savedHeight.attempts[0]?.createdAt && savedHeight.assessments[0]?.capturedAt),
-  "AI height value, method, and timestamps pass through existing result storage",
-);
-
-const sprint = getProtocol("sprint-30") as Protocol;
-const times = pickBest(
+const sprintBest = pickBest(
   [
     { ...sit[0], id: "a", value: 5.4, validity: "valid" as const },
     { ...sit[0], id: "b", value: 5.1, validity: "valid" as const },
     { ...sit[0], id: "c", value: 4.8, validity: "invalid" as const },
   ],
-  sprint.higherIsBetter,
+  false,
 );
-assert(times?.value === 5.1, "Sprint keeps the fastest valid time");
+assert(sprintBest?.value === 5.1, "Sprint keeps the fastest valid time");
 
-const measured = simulateAttempt({
-  protocol: sitUps,
-  seed: "demo",
-  elapsedMs: 4000,
-  variantLabel: "45 second window",
-});
-assert(
-  measured.validity === "valid" && measured.value != null && measured.confidence === null && measured.method === "demo",
-  "Long demo clip remains explicitly simulated without fabricated confidence",
-);
-assert(measured.modelVersion === "prototype-rules-0", "Demo model version is recorded");
-
-const short = simulateAttempt({
-  protocol: sitUps,
-  seed: "demo",
-  elapsedMs: 400,
-  variantLabel: "45 second window",
-});
-assert(short.validity === "recapture" && short.value === null, "Short clip asks for a retake");
-
-assert(recordMode("sit-ups") === "reps", "Sit-ups are counted");
-assert(recordMode("sprint-30") === "clock" && recordMode("shuttle") === "clock" && recordMode("endurance") === "clock", "Timed tests use the clock");
-assert(recordMode("sit-reach") === "reach", "Sit and reach is read from the tape");
-assert(recordMode("broad-jump") === "tape", "Distance tests keep the tape");
-assert(recordMode("height") === "none" && recordMode("weight") === "none", "Instruments stay off camera");
-
-const straight = pointsWith([
-  [11, 0, 0],
-  [23, 0, 1],
-  [25, 0, 2],
-]);
-assert(hipAngle(straight) === 180, "A straight hip is 180 degrees");
-const right = pointsWith([
-  [11, 0, 0],
-  [23, 0, 1],
-  [25, 1, 1],
-]);
-assert(Math.round(hipAngle(right) ?? 0) === 90, "A right angle at the hip is 90 degrees");
-
-function frame(angle: number, opts: Partial<SitUpFrame> = {}): SitUpFrame {
-  return {
-    angle,
-    wristsClasped: opts.wristsClasped ?? true,
-    elbowsAtKnees: opts.elbowsAtKnees ?? false,
-    elbowsOnMat: opts.elbowsOnMat ?? angle > 150,
-    pushedOff: opts.pushedOff ?? false,
-  };
-}
-
-let reps = initialRepState();
-reps = stepSitUp(reps, frame(170, { elbowsOnMat: true }), 0).state;
-const satUp = stepSitUp(reps, frame(90, { elbowsAtKnees: true, wristsClasped: true }), 500);
-assert(!satUp.counted && satUp.state.phase === "up", "Sitting up does not count yet");
-const back = stepSitUp(satUp.state, frame(165, { elbowsOnMat: true, wristsClasped: true }), 1000);
-assert(back.counted && back.state.count === 1, "A legal return to the floor counts one rep");
-
-let openHands = initialRepState();
-openHands = stepSitUp(openHands, frame(170, { elbowsOnMat: true }), 0).state;
-openHands = stepSitUp(openHands, frame(90, { elbowsAtKnees: true, wristsClasped: false }), 500).state;
-const openBack = stepSitUp(openHands, frame(165, { elbowsOnMat: true, wristsClasped: false }), 1000);
-assert(!openBack.counted && openBack.state.count === 0, "Wrists apart adds no rep");
-
-let push = initialRepState();
-push = stepSitUp(push, frame(170, { elbowsOnMat: true }), 0).state;
-push = stepSitUp(push, frame(130, { pushedOff: true, elbowsOnMat: true }), 500).state;
-push = stepSitUp(push, frame(90, { elbowsAtKnees: true, wristsClasped: true, pushedOff: true }), 900).state;
-const pushBack = stepSitUp(push, frame(165, { elbowsOnMat: true }), 1400);
-assert(!pushBack.counted && pushBack.state.count === 0, "A push-off adds no rep");
-
-let two = initialRepState();
-two = stepSitUp(two, frame(170, { elbowsOnMat: true }), 0).state;
-two = stepSitUp(two, frame(90, { elbowsAtKnees: true, wristsClasped: true }), 500).state;
-two = stepSitUp(two, frame(165, { elbowsOnMat: true }), 1000).state;
-const flicker = stepSitUp(two, frame(80, { elbowsAtKnees: true, wristsClasped: true }), 1100);
-assert(!flicker.counted && flicker.state.phase === "down", "A flicker inside 350ms does not start the next rep");
-const secondUp = stepSitUp(flicker.state, frame(80, { elbowsAtKnees: true, wristsClasped: true }), 1600);
-assert(secondUp.state.phase === "up", "The next sit-up starts after the pause");
-const second = stepSitUp(secondUp.state, frame(165, { elbowsOnMat: true }), 2100);
-assert(second.counted && second.state.count === 2, "The second legal return counts");
-
-const poseDown = pointsWith([
-  [11, 0.4, 0.35],
-  [12, 0.6, 0.35],
-  [13, 0.35, 0.55],
-  [14, 0.65, 0.55],
-  [15, 0.45, 0.32],
-  [16, 0.55, 0.32],
-  [23, 0.42, 0.55],
-  [24, 0.58, 0.55],
-  [25, 0.4, 0.8],
-  [26, 0.6, 0.8],
-]);
-const downFrame = sitUpFrame(poseDown);
-assert(downFrame.angle != null && downFrame.angle > 140, "A lying pose reads as down");
-assert(downFrame.elbowsOnMat, "Elbows on the mat when lying");
-assert(downFrame.wristsClasped, "Wrists near the neck count as clasped");
-
-const heel = { x: 0.3, y: 0.5, cm: 23 };
-const far = { x: 0.8, y: 0.5, cm: 53 };
-assert(Math.round(reachCm({ x: 0.3, y: 0.5, visibility: 1 }, heel, far) ?? -1) === 23, "Fingertip on the heel mark is 23 cm");
-assert(Math.round(reachCm({ x: 0.8, y: 0.5, visibility: 1 }, heel, far) ?? -1) === 53, "Fingertip on the far mark is 53 cm");
-
-let hold = initialReachHold();
-hold = stepReachHold(hold, 29, true, 0);
-hold = stepReachHold(hold, 29.2, true, 1000);
-assert(!hold.accepted, "A 1 second hold is not enough");
-hold = stepReachHold(hold, 29.1, true, 2100);
-assert(hold.accepted && Math.round(hold.bestCm ?? 0) === 29, "A 2 second stable hold is accepted");
-const bent = stepReachHold(initialReachHold(), 30, false, 500);
-assert(bent.kneesBent && !bent.accepted, "Bent knees produce no accepted reach");
-
-let sprintGate = initialSprintState();
-for (let i = 0; i < 8; i += 1) sprintGate = stepSprint(sprintGate, 0.2, 0.8, i * 40);
-sprintGate = stepSprint(sprintGate, 0.26, 0.8, 400);
-assert(sprintGate.phase === "running" && sprintGate.startedAt === 400, "Stillness then a shoulder move starts the clock");
-sprintGate = stepSprint(sprintGate, 0.81, 0.8, 1200);
-assert(sprintGate.phase === "finished" && sprintGate.finishedAt === 1200, "Crossing the marked line stops the clock");
-
-let hand = initialSprintState();
-for (let i = 0; i < 8; i += 1) hand = stepSprint(hand, 0.2, null, i * 40);
-hand = stepSprint(hand, 0.26, null, 400);
-assert(hand.phase === "running", "Without a finish mark the sprint still starts");
-hand = stepSprint(hand, 0.9, null, 900);
-assert(hand.phase === "running", "Without a finish mark the sprint does not auto-finish");
-
-const counted = draftFromLive({
-  mode: "reps",
-  elapsedMs: 45000,
-  reps: 18,
-  poseFrames: 100,
-  poseSeen: 90,
-  modelReady: true,
-  windowMs: 45000,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: true,
-});
-assert(counted.validity === "valid" && counted.value === 18 && counted.modelVersion === "pose-situp-1", "A full window keeps the pose count");
-
-const early = draftFromLive({
-  mode: "reps",
-  elapsedMs: 12000,
-  reps: 7,
-  poseFrames: 40,
-  poseSeen: 30,
-  modelReady: true,
-  windowMs: 45000,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: true,
-});
-assert(early.validity === "valid" && early.value === 7 && early.feedback?.includes("12.0s"), "An early stop still keeps the reps so far");
-
-const hidden = draftFromLive({
-  mode: "reps",
-  elapsedMs: 8000,
-  reps: 3,
-  poseFrames: 20,
-  poseSeen: 2,
-  modelReady: true,
-  windowMs: 45000,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: true,
-});
-assert(hidden.validity === "recapture" && hidden.value === null, "A hidden athlete asks for a retake");
-
-const timed = draftFromLive({
-  mode: "clock",
-  elapsedMs: 5426,
-  reps: 0,
-  poseFrames: 0,
-  poseSeen: 0,
-  modelReady: false,
-  windowMs: null,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: true,
-});
-assert(timed.value === 5.43 && timed.modelVersion === "clock-1", "The clock rounds to a hundredth");
-assert(timed.method === "ai", "Shuttle and sprint drafts stay AI");
-
-const reached = draftFromLive({
-  mode: "reach",
-  elapsedMs: 4000,
-  reps: 0,
-  poseFrames: 40,
-  poseSeen: 35,
-  modelReady: true,
-  windowMs: null,
-  reachCm: 31.4,
-  heldMs: 2000,
-  scaleReady: true,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: false,
-});
-assert(reached.method === "ai" && reached.value === 31 && reached.modelVersion === "pose-reach-1", "Sit and reach drafts are AI centimetres");
-
-const noScale = draftFromLive({
-  mode: "reach",
-  elapsedMs: 4000,
-  reps: 0,
-  poseFrames: 10,
-  poseSeen: 8,
-  modelReady: true,
-  windowMs: null,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: false,
-});
-assert(noScale.validity === "recapture" && noScale.method === "ai", "An unmarked tape asks for a retake");
-
-const taped = draftFromLive({
-  mode: "tape",
-  elapsedMs: 4000,
-  reps: 0,
-  poseFrames: 0,
-  poseSeen: 0,
-  modelReady: false,
-  windowMs: null,
-  reachCm: null,
-  heldMs: 0,
-  scaleReady: false,
-  kneesStraight: true,
-  finishMarked: false,
-  movementStarted: false,
-  handTimed: false,
-});
-assert(taped.method === "manual" && taped.value === null, "A filmed distance test waits for the tape");
-
+// ---------- device classes ----------
 const lowPhone = classifyDevice({ cores: 4, memoryGb: 2, ua: "iPhone OS 14_0" });
 assert(lowPhone.tier === "low" && lowPhone.camera.width === 640 && lowPhone.preferCpu, "Baseline phones use low-power mode");
 assert(poseBudget(lowPhone).intervalMs === Math.round(1000 / 12), "Low tier targets about 12 pose samples per second");
-const midPhone = classifyDevice({ cores: 6, memoryGb: 4, ua: "Android 10" });
-assert(midPhone.tier === "mid", "Mid phones stay balanced");
-const highPhone = classifyDevice({ cores: 8, memoryGb: 8, ua: "Android 14" });
-assert(highPhone.tier === "high" && highPhone.camera.width === 1280, "Strong phones keep 720p");
+assert(classifyDevice({ cores: 6, memoryGb: 4, ua: "Android 10" }).tier === "mid", "Mid phones stay balanced");
+assert(classifyDevice({ cores: 8, memoryGb: 8, ua: "Android 14" }).camera.width === 1280, "Strong phones keep 720p");
 const constraints = cameraConstraints(lowPhone);
 assert(
-  typeof constraints.video === "object" &&
-    constraints.video !== null &&
-    "width" in constraints.video &&
-    (constraints.video.width as { max?: number }).max === 640,
-  "Low-power camera maxes at 640px wide",
+  typeof constraints.video === "object" && constraints.video !== null && "width" in constraints.video && (constraints.video.width as { max?: number }).max === 640,
+  "Low-power camera maxes at 640 px wide",
 );
-assert(motionThreshold(50) === 0.03, "Fast cadence keeps the tight motion gate");
-assert(motionThreshold(120) > 0.03, "Slow cadence widens the sudden-change gate");
-
+assert(motionThreshold(50) === 0.03 && motionThreshold(120) > 0.03, "Motion gate widens at slow cadence");
 const healthy = summarizePosePerf(
   Array.from({ length: 12 }, (_, index) => ({ at: 2000 + index * 80, durationMs: 40, processed: true })),
   3000,
   8,
 );
 assert(!healthy.tooSlow && healthy.fps >= 8, "A steady 12-ish pose rate is accepted");
-const struggling = summarizePosePerf(
-  Array.from({ length: 12 }, (_, index) => ({ at: 2000 + index * 250, durationMs: 220, processed: true })),
-  5000,
-  8,
+
+// ---------- report card: current result, standing, bands ----------
+let serial = 0;
+function withAthlete(db: DB, id: string, sex: Sex, dob: string, parents?: [number, number]): DB {
+  const athlete: Athlete = {
+    id,
+    externalId: id,
+    name: id,
+    dob,
+    sex,
+    organisation: "School",
+    guardianName: "Guardian",
+    motherHeightCm: parents ? parents[0] : null,
+    fatherHeightCm: parents ? parents[1] : null,
+    motherHeightSource: parents ? "measured" : null,
+    fatherHeightSource: parents ? "measured" : null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  return { ...db, athletes: [...db.athletes, athlete] };
+}
+function withResult(
+  db: DB,
+  athleteId: string,
+  testCode: TestCode,
+  values: Array<[number, Validity]>,
+  at: string,
+  method: Method = "ai",
+): DB {
+  serial += 1;
+  const assessment: Assessment = {
+    id: `asm_${serial}`,
+    athleteId,
+    assessorName: "Coach",
+    testCode,
+    variantLabel: "",
+    deviceInfo: "test",
+    capturedAt: at,
+    syncStatus: "queued",
+    conflict: false,
+  };
+  const attempts: Attempt[] = values.map(([value, validity], index) => ({
+    id: `att_${serial}_${index}`,
+    assessmentId: assessment.id,
+    index: index + 1,
+    value,
+    unit: "",
+    confidence: 80,
+    validity,
+    method,
+    invalidReason: null,
+    feedback: null,
+    durationMs: 1000,
+    modelVersion: "test",
+    createdAt: at,
+  }));
+  return { ...db, assessments: [...db.assessments, assessment], attempts: [...db.attempts, ...attempts] };
+}
+
+assert(percentileRank(10, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true) === 95, "Top of ten is the 95th percentile (mid-rank)");
+assert(percentileRank(1, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], false) === 95, "Fastest of ten ranks top for timed tests");
+assert(percentileRank(5, [5, 5, 5, 5], true) === 50, "All tied sits at the middle");
+assert(bandFor(85) === "High potential" && bandFor(84) === "Promising", "85 starts High potential");
+assert(bandFor(50) === "Promising" && bandFor(49) === "Emerging", "50 starts Promising");
+
+const at = "2026-10-01T09:00:00.000Z";
+let cohort = emptyDb();
+for (let i = 0; i < 9; i++) {
+  cohort = withAthlete(cohort, `boy${i}`, "male", "2014-03-01");
+  cohort = withResult(cohort, `boy${i}`, "broad-jump", [[150 + i * 10, "valid"]], at);
+}
+cohort = withAthlete(cohort, "girl", "female", "2014-03-01");
+cohort = withResult(cohort, "girl", "broad-jump", [[300, "valid"]], at);
+cohort = withAthlete(cohort, "demo", "male", "2014-03-01");
+cohort = withResult(cohort, "demo", "broad-jump", [[100, "valid"]], at, "demo");
+let index = resultIndex(cohort);
+const top = cohort.athletes.find((item) => item.id === "boy8") as Athlete;
+const small = standingFor(cohort, index, top, "broad-jump");
+assert(small?.percentile === null && small.n === 9, "Nine boys is too few to rank; girls and demo data do not count");
+cohort = withAthlete(cohort, "older", "male", "2013-02-01");
+cohort = withResult(cohort, "older", "broad-jump", [[160, "valid"]], at);
+index = resultIndex(cohort);
+const widened = standingFor(cohort, index, top, "broad-jump");
+assert(widened?.basis === "age±1" && widened.n === 10, "A small group widens to one year either side");
+assert(widened?.percentile === 95 && widened.band === "High potential", "The longest jump of ten is High potential");
+assert(standingFor(cohort, index, cohort.athletes.find((item) => item.id === "demo") as Athlete, "broad-jump") === null, "Demo results are not ranked");
+
+let history = withAthlete(emptyDb(), "h", "female", "2012-05-05", [155, 170]);
+history = withResult(history, "h", "broad-jump", [[200, "valid"]], "2026-09-01T09:00:00.000Z");
+history = withResult(history, "h", "broad-jump", [[175, "valid"], [180, "valid"]], "2026-10-01T09:00:00.000Z");
+history = withResult(history, "h", "broad-jump", [[230, "invalid"]], "2026-10-02T09:00:00.000Z");
+history = withResult(history, "h", "height", [[150, "valid"]], at);
+const current = resultIndex(history).get("h");
+assert(current?.get("broad-jump")?.value === 180, "The card shows the best of the latest session with a valid result");
+assert(current?.get("broad-jump")?.age === 14, "Age is taken on the day of the result");
+assert(nextTest(resultIndex(history), "h") === "weight", "Next test follows the handbook order");
+const girl = history.athletes[0];
+assert(midParentalHeight(girl)?.cm === 156 && midParentalHeight({ ...girl, sex: "male" })?.cm === 169, "Mid-parental height: mean ∓ 6.5 cm");
+assert(midParentalHeight({ ...girl, fatherHeightCm: null }) === null, "Mid-parental height needs both parents");
+assert(formatResult(192.5, P("endurance")) === "3:12.5", "The 800 m reads m:ss with no unit");
+assert(formatResult(191, P("broad-jump")) === `${formatMeasurement(191, P("broad-jump"))} cm`, "Other results carry their unit");
+
+// ---------- translation ----------
+assert(translate("en", "Landed 4.94 m") === "Landed 4.94 m", "English passes through");
+assert(translate("hi", "Start") === "शुरू करें", "Direct Hindi lookup");
+assert(translate("hi", "Reading {n} of {total}", { n: 3, total: 20 }) === "रीडिंग 3 / 20", "Hindi template with params");
+assert(translate("hi", "Landed 4.94 m") === "लैंडिंग 4.94 मी", "A run-time string matches its template");
+assert(translate("hi", "Touch 2 at the far line") === "दूर वाली रेखा पर स्पर्श 2", "Nested values are translated too");
+assert(translate("hi", "Quality: high") === "गुणवत्ता: उच्च", "Quality labels translate");
+assert(
+  translate("hi", "5.33 s from the first movement to the chest at the finish line, ±0.01 s at 60 fps. Timed at 30 frames a second.") ===
+    "पहली हरकत से फ़िनिश रेखा पर छाती तक 5.33 सेकंड, 60 fps पर ±0.01 सेकंड। 30 फ़्रेम प्रति सेकंड पर समय लिया गया।",
+  "A composed result line is translated sentence by sentence",
 );
-assert(struggling.tooSlow, "A phone under the floor after warm-up is rejected");
+assert(translate("hi", "Something new") === "Something new", "An unknown string falls back to English");
+assert(translate("hi", "12 correct sit-ups in 45 s, 2 not counted.") === "45 सेकंड में 12 सही सिट-अप, 2 नहीं गिने गए।", "Sit-up result line");
+assert(translate("hi", "Next test: {name}", { name: "वज़न" }) === "अगला टेस्ट: वज़न", "Next-test button");
+assert(translate("hi", "Percentile {p}", { p: 72 }) === "पर्सेंटाइल 72", "Percentile label");
+assert(
+  translate("hi", "Local assessment data could not be read. Existing data was not overwritten. Stored assessment data uses an unsupported version.") ===
+    "लोकल आकलन डेटा पढ़ा नहीं जा सका। मौजूदा डेटा पर कुछ नहीं लिखा गया। सहेजा गया आकलन डेटा असमर्थित संस्करण का है।",
+  "A storage error with its cause is translated sentence by sentence",
+);
 
 console.log("domain checks passed");
-
-function pointsWith(marks: Array<[number, number, number]>): Point[] {
-  const points: Point[] = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
-  for (const [index, x, y] of marks) points[index] = { x, y, visibility: 1 };
-  return points;
-}

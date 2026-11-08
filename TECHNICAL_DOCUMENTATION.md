@@ -1,89 +1,196 @@
-# Technical Documentation
+# Technical documentation
 
-## Application structure
+## Shape of the app
 
-- `app/` contains the Next.js App Router screens: sign-in, athlete profiles, assessments, consent,
-  queue, and reports.
-- `components/CameraView.tsx` provides camera preview, MediaPipe pose inference, skeleton overlay,
-  and status callbacks for capture-capable routes.
-- `lib/domain.ts` defines test metadata, variants, parsing, and scoring helpers.
-- `lib/situps.ts` contains the experimental sit-up pose counter; `lib/assessment-ai.ts` wraps it
-  with structured movement, repetition, detection-loss, and completion events.
-- `lib/actions.ts`, `lib/select.ts`, and `lib/store.tsx` manage local records, scoring, consent
-  checks, and browser persistence.
-- `lib/sample.ts` and `lib/simulate.ts` are demonstration-only; sample results use the `demo`
-  method and are not saved as real athlete measurements.
+AthleteVision is a Next.js 15 static export (`output: "export"`, `trailingSlash: true`) that
+Capacitor 8 wraps as an Android and iOS app (`webDir: "out"`). Everything runs in the WebView,
+and there is no server. Routes take query parameters so the export stays static:
 
-## Local setup
+- `/athletes/detail/?id=`
+- `/athletes/card/?id=`
+- `/assess/?athleteId=`
+- `/assess/session/?athleteId=&testCode=`
+- `/report/?id=`
 
-Requirements: Node.js and npm compatible with the lockfile.
+| Folder | Contents |
+|---|---|
+| `app/` | Screens: sign-in, athletes, athlete page with the battery grid, report card, test catalogue, test session, per-test report, queue, privacy |
+| `components/capture/` | `CaptureScreen` (camera or uploaded video, calibration taps, live overlay, countdown, review), `EnduranceTimer` (lap timer and GPS), placement diagrams |
+| `components/` | App shell (`Screen`, language and sunlight switches), `Evidence` (key frame and clip), `VideoStorage`, press feedback |
+| `lib/vision/` | MediaPipe loader, frame clock, person tracking and smoothing, geometry, motion sensing, audio cues, tilt sensor |
+| `lib/tests/` | One analyzer per camera test, capture plans, calibration, shared ground and wall scales |
+| `lib/` | Protocols (`domain.ts`), records (`actions.ts`, `select.ts`), storage (`store.tsx`, `db-store.ts`, `media.ts`), BMI, report-card standing (`norms.ts`), i18n, native bridge |
+| `scripts/` | `check.ts` (domain), `check-analyzers.ts` with `sim/` (analyzers on synthetic sequences), `check-i18n.ts` (Hindi coverage), `sync-mediapipe.mjs` (copies the WASM runtime into `public/mediapipe`) |
+| `android/`, `ios/` | Capacitor shells with the app's `Station` plugin |
 
-```powershell
-npm ci
-npm run dev
-```
+## Vision pipeline
 
-Open `http://localhost:3000`. For production validation, run:
+1. **Model loading (`lib/vision/runtime.ts`).** This is the only place MediaPipe Tasks Vision
+   1.2.2 is loaded. The WASM runtime and both models come from `/mediapipe` inside the bundle.
+   Pose Landmarker Lite (5.8 MB) runs in VIDEO mode for live tracking. Pose Landmarker Full
+   (9.4 MB) runs in IMAGE mode with the person mask, on the few frames that decide a result:
+   height, the reach hold, the jump landing. The GPU delegate is tried first and the CPU is the
+   fallback. Low-end phones start on the CPU. The first inference runs during setup, so shader
+   compilation is not timed as part of an attempt.
+2. **Frames (`lib/vision/frames.ts`).** `requestVideoFrameCallback` stamps each frame with its
+   capture time (camera) or media time (file). The camera and uploaded videos go through the
+   same path. Uploaded files play at a rate the phone can keep up with.
+3. **Tracking (`lib/vision/pipeline.ts`, `filters.ts`).** The athlete is chosen once and followed.
+   A partner holding the feet, or a second runner, is reported separately and never counted.
+   Keypoints are smoothed with a One Euro filter scaled to body size. Timing events use the raw,
+   unsmoothed points, because smoothing flattens a jump's apex by several centimetres.
+4. **Geometry (`lib/vision/geometry.ts`, `lib/tests/geom.ts`).** All angles and distances are in
+   video pixels, so the aspect ratio cannot bend them.
+   - Wall tests read against tapped wall marks: two marks give a linear scale, three correct
+     for camera pitch.
+   - Ground tests use a 1-D perspective scale along the tape, with zero where the tapped line
+     crosses it.
+   - A point beside the tape, such as a heel or a ball off the line, is carried onto it through
+     the vanishing point of lines across the tape.
+5. **Motion (`lib/vision/motion.ts`).** Frame differencing on a small grey copy of the frame
+   handles things too small or fast for pose: the sprinter at 20 m and the medicine ball. It is
+   also much cheaper, so the sprint can run at 60 fps.
+6. **Analyzers (`lib/tests/*.ts`).** Each is pure TypeScript with the contract
+   `start → push(frame) → view() / drainEvents() → finish()`. Live views carry a caption,
+   readiness checks, cues and events. `finish()` returns value, validity, reasons, quality,
+   events and metrics, which are stored on the attempt as `details`. The analyzers never touch
+   the DOM. They draw through a small `Painter` interface, so the offline checks run them
+   unchanged.
 
-```powershell
-npm run check
-npm run build
-```
+`TEST_BATTERY_STATUS.md` gives each test's method and its synthetic check results.
 
-There is no configured ESLint, API server, database, or deployment pipeline in the current project.
+## Capture and evidence
 
-## Assessment processing
+`CaptureScreen` shows a contain-fit video with a canvas overlay in the same pixel space.
 
-Nine tests accept manual input, with sit-ups also offering experimental AI counting; the shuttle
-route is unavailable. The manual workflow parses the
-entered value, asks the assessor to confirm the displayed validity requirements, and stores the
-attempt with `method: "manual"` and no confidence score. Reports select the best valid attempt
-according to the test's configured direction.
+- **Calibration.** Taps are mapped from screen to video pixels, with a zoom loupe. A rotated
+  phone throws away taps made in the other orientation.
+- **Readiness chips.** Before the start, chips check that the body is in view, the camera is
+  side-on, the phone is level (accelerometer) and the light is good enough.
+- **Start.** Timed tests start on a 3-2-1-GO countdown. The beeps are scheduled on the WebAudio
+  clock and converted to the frame clock, which pins GO to within a few milliseconds. Other
+  tests wait for the athlete to move.
+- **Saved clip.** `MediaRecorder` records the attempt at about 2.5 Mbit/s, choosing MP4/H.264
+  first and WebM where MP4 is not supported. It includes sound for the coach's spoken
+  announcement of the athlete's name, the test and the date.
+- **Key frame.** The decisive frame is kept as an annotated still.
+- **Where evidence is stored.** Clips and stills are stored in the IndexedDB database
+  `athletevision-media`. The attempt's `media` rows point to them (`idb:clip/…`, `idb:still/…`)
+  with `cloudPath: null`.
 
-Sit-ups have a separate MediaPipe workflow. `CameraView` passes detected landmarks and frame
-timestamps to `SitUpAssessmentProcessor`; a 45-second timer gates completion, and the result is
-reviewed and saved through the existing `saveAttempt` path. Coverage must meet a configured minimum.
-This is an experimental 2D heuristic, not a validated SAI scorer: it estimates a return-to-floor
-position and elbow/knee proximity but cannot establish physical contact, clasped fingers, or partner
-foot restraint. No confidence score is claimed; assessor-counted manual entry remains available.
+## Storage
 
-Height offers AI Measurement and Manual Entry. AI estimation runs MediaPipe PoseLandmarker on the
-captured camera canvas, segments the athlete, measures silhouette vertex-to-baseline pixels, and
-converts them using a separately measured reference person's pixel height. Calibration and results
-assume the same fixed camera, angle, distance, resolution/aspect ratio, and athlete floor position.
-There is no perspective correction or independent accuracy validation. The displayed frame-quality
-score is a heuristic, not confidence in centimetre accuracy. Manual height uses a broad 30–300 cm
-sanity range and retains the entered numeric value; this range is not an official SAI rule.
+- **The record.** It lives in IndexedDB (`athletevision` / `kv` / `db`): profiles, consent,
+  assessments, attempts, media rows and the audit log. It moved there from localStorage, which
+  stops at about 5 MB, a size a school's session timelines can reach. An older localStorage
+  record is moved over once and then removed.
+- **Writes.** They are queued, so at most one write runs at a time and only the newest state is
+  written.
+- **Read failures.** An unreadable record is never overwritten. The app shows an error and
+  offers to start over.
+- **Eviction.** The app asks the browser for persistent storage, so the record is not evicted
+  under storage pressure.
+- **Videos.** They can be deleted from the Privacy screen while the results are kept.
+- **Best attempt.** It is chosen at read time (`pickBest`): the highest value, or the fastest for
+  timed tests, among valid attempts only.
 
-The camera component and Height estimator import MediaPipe Tasks Vision from the installed package.
-WASM is loaded from jsDelivr and the pose model from Google-hosted storage, so AI inference requires
-network access and is not offline-capable.
-The assessment path does not record video. For sit-ups, camera landmarks are used for an experimental
-count only; camera runtime, real athlete footage, and field accuracy remain unverified.
+## Report card and standing (`lib/norms.ts`)
 
-## Storage and privacy boundary
+- **Current result.** For each athlete and test, this is the best valid attempt of the latest
+  session that has one.
+- **Percentile.** The handbook has no norm tables, so the comparison group is athletes of the
+  same sex and age (in whole years on the test day) recorded on this phone.
+  - The percentile is mid-rank: the share with a lower result, or a slower one for timed tests,
+    with ties counted as half.
+  - With fewer than 10 in the group, it widens to ±1 year. If it is still under 10, no
+    percentile is shown.
+  - Demonstration data is never compared.
+- **Bands.** High potential from 85, Promising from 50, Emerging below 50.
+- **Mid-parental height.** Tanner's formula: the parents' mean height plus 6.5 cm for boys, or
+  minus 6.5 cm for girls, ±8.5 cm. The handbook asks for an approved method and calls any such
+  estimate indicative only. The card labels it that way, and says when parent heights were
+  self-reported.
+- **BMI.**
+  - Athletes aged 5–19 (61–228 completed months) are classed by WHO 2007 BMI-for-age z-score
+    with the LMS method. Severe thinness is below −3 SD, thinness below −2, overweight above +1
+    and obesity above +2. Beyond ±3 SD the score uses WHO's linear rule.
+  - `lib/who-bmi.ts` holds the monthly L, M and S values copied unchanged from WHO's z-score
+    expanded tables (bmi-boys / bmi-girls-z-who-2007-exp.xlsx, downloaded from who.int on
+    8 November 2026; the files' SHA-256 is in the header). `scripts/check.ts` checks the z-score
+    against the SD lines WHO publishes in the same tables (−3, −2, +1, +2, +3 and +4 SD at four
+    ages for each sex), to within 0.01.
+  - Athletes aged 19 and over use the Indian cut-offs of 23 and 25 kg/m².
+  - Under 5 is outside this reference, so the card points to the WHO growth standards.
+- **Print and PDF.** The card and reports print through the native `Station.print`. Android uses
+  `WebView.createPrintDocumentAdapter` with `PrintManager` at A4, and iOS uses
+  `UIPrintInteractionController`. The output is a vector PDF laid out by the print CSS, with
+  Hindi shaped by the WebView. In a browser, the app calls `window.print()`. The print CSS
+  switches to a light palette whatever the screen theme.
 
-The current store serializes athlete profiles, consent, assessments, attempts, and audit records
-to browser `localStorage` under `athletevision.v1`. The assessment links to the athlete and stores
-method, validity, confidence, attempt timestamp, and measurement value. There is no server
-synchronization service; a profile in another browser/device is unavailable. Local storage
-read/write/clear failures are shown in the UI, and failed hydration blocks writes to avoid
-overwriting unreadable data.
+## Languages and display
 
-Camera preview and MediaPipe inference ran in a local browser session using external model/WASM
-assets. No offline test, successful reference calibration, or height ground-truth comparison was
-performed. Do not treat this prototype as a production identity, consent, security, or retention
-system.
+- **Translation.** English text is the key. `lib/i18n/hi.ts` holds about 750 Hindi strings, and
+  `translate()` looks a string up in three ways:
+  - a direct match;
+  - a template match for run-time strings such as "Landed 4.94 m", where captured values are
+    translated too;
+  - otherwise, sentence by sentence.
+- **Parameters.** Calls with parameters (`t("{n} yrs", { n })`) must have a whole-key entry.
+- **Coverage check.** `scripts/check-i18n.ts` walks the source with the TypeScript compiler and
+  fails the build check if any UI string lacks Hindi.
+- **Font and dates.** Poppins loads its Devanagari subset, and dates use `hi-IN` or `en-IN`.
+- **Sunlight mode.** It sets `data-theme="sun"` (black on white, dark green accent, no glow or
+  translucency). The setting is kept in `localStorage` and applied before the first paint.
 
-## Known limitations
+## Native shell
 
-- Official protocol materials are absent; age groups, attempts, equipment, and scoring rules are
-  not certified.
-- No fitness test has a field-validated AI measurement. Height estimation is experimental and
-  unvalidated; sit-up counting is experimental and unvalidated; shuttle scoring is disabled.
-- No mobile/offline or physical accuracy validation was performed. The live camera test reached
-  inference but could not calibrate because all required body landmarks were not visible.
-- No native wrapper, video recording, backend, OpenAPI spec, or 50-subject accuracy evaluation
-  exists.
+- **The `Station` plugin.** This is the app's own Capacitor plugin.
+  - Android: `android/app/src/main/java/com/athletevision/app/StationPlugin.java`, registered in
+    `MainActivity`.
+  - iOS: in `ios/App/App/SceneDelegate.swift`, registered by `MainViewController`.
+  - Methods: `print({ name })` and `keepAwake({ on })`. The second uses `FLAG_KEEP_SCREEN_ON` on
+    Android and `isIdleTimerDisabled` on iOS, because older WebViews have no Wake Lock API.
+- **Android permissions.** `CAMERA`, `RECORD_AUDIO` with `MODIFY_AUDIO_SETTINGS` (spoken
+  announcement), fine and coarse location (geo-tag and GPS run), and `VIBRATE`. Each hardware
+  feature is optional. The WebView asks for the runtime permissions when the page first uses the
+  camera, microphone or location.
+- **One permission prompt at a time.** Capacitor's `BridgeWebChromeClient` keeps a single
+  listener for these prompts, and Android shows one permission dialog at a time. Opening the camera
+  also asked for the location tag, so the two prompts overlapped and the app closed with "Either
+  grant() or deny() has been already called" on its first camera open. Two fixes:
+  - `StationChromeClient.java`, installed by `MainActivity`, hands Capacitor one prompt at a time
+    and ignores a repeated answer.
+  - The capture screen asks for the location tag only after the camera or video has opened.
+- **Reloads and deep links.** Capacitor's html5 mode serves the root `index.html` for every address
+  without a file extension. `app/page.tsx` notices when it is shown at another address and loads that
+  screen through the client router (`router.refresh()`), or goes home if the export has no such
+  screen.
+- **System bars.** `capacitor.config.ts` starts the status and gesture bars with light icons
+  (`SystemBars.style: "DARK"`), because the app opens in its dark theme whatever the phone's
+  setting. The sun switch changes them to dark icons (`syncSystemBars` in `lib/native.ts`).
+- **iOS usage strings.** Camera, microphone and location when in use.
 
-See [MEASUREMENT_DIAGNOSTIC_REPORT.md](./MEASUREMENT_DIAGNOSTIC_REPORT.md) for the per-test audit.
+## Privacy and network
+
+- **No network.** Nothing in the app makes a network call. A production content security policy
+  (`connect-src 'self' blob: data:`) enforces this.
+- **MediaPipe telemetry.** MediaPipe Tasks 1.2 posts usage logs to
+  `https://odml.pa.googleapis.com/v1/log` every minute, and has no option to turn that off. The
+  policy blocks it, and the model keeps working.
+- **Consent.** Capture needs consent for capture, storage and analysis. Under-18s need a guardian
+  on file. Revoking consent blocks new capture.
+- **Audit and location.** Every change is written to the on-device audit log. The geo-tag is one
+  coarse fix per capture, rounded to about 1 m.
+
+## Checks
+
+`npm run check` runs three checks:
+
+1. **Domain checks.** Ages and handbook variants, protocol attempts and precision, parsing, BMI,
+   consent, storage shape, report-card standing and bands, device classes, and translations.
+2. **Analyzer checks.** 34 synthetic scenarios across all camera tests, with tolerances listed in
+   `TEST_BATTERY_STATUS.md`.
+3. **Hindi coverage.**
+
+`npm run build:web` type-checks and exports the app. Field accuracy is not covered by these
+checks. It needs consented recordings measured by hand in parallel.

@@ -2,44 +2,49 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
-import { CameraView } from "@/components/CameraView";
-import { LocalVideoButton } from "@/components/LocalVideo";
-import { Recorder } from "@/components/Recorder";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { CaptureScreen, type CaptureResult } from "@/components/capture/CaptureScreen";
+import { SetupDiagram } from "@/components/capture/Diagrams";
+import { EnduranceTimer, type TimerResult } from "@/components/capture/EnduranceTimer";
 import { Screen } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
+import { bmiReading } from "@/lib/bmi";
 import {
+  ageYears,
   allowsManualEntry,
   CONFIDENCE_THRESHOLD,
   deviceLabel,
   formatMeasurement,
-  getHeightCalibration,
+  formatResult,
   getProtocol,
-  isValidHeightCalibration,
+  latestValue,
+  methodLabel,
   parseMeasurement,
   pickBest,
   resolveVariant,
-  saveHeightCalibration,
+  roundTo,
   scoringLabel,
   statusLabel,
 } from "@/lib/domain";
-import { calibrateFromCanvas, estimateHeightFromCanvas } from "@/lib/heightEstimation";
-import { draftFromLive, recordMode, recordWindowMs } from "@/lib/measure";
-import { localVideoRef, putLocalVideo } from "@/lib/mediaStore";
+import { currentGeo, formatGeo, warmGeo } from "@/lib/geo";
+import { localeOf, useI18n, useT } from "@/lib/i18n";
+import { CLIP_PREFIX, dataUrlToBlob, formatBytes, pickRecorderType, putClip, STILL_PREFIX } from "@/lib/media";
 import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/select";
 import { useStore } from "@/lib/store";
-import type { Draft, HeightCalibration, Protocol } from "@/lib/types";
+import { emptyCalibration, type Calibration } from "@/lib/tests/calibration";
+import { capturePlan, type CapturePlan } from "@/lib/tests/plans";
+import type { Attempt, AttemptDetails, Draft, MediaKind, Protocol } from "@/lib/types";
 
-const CHECKS = [
-  ["athlete", "Athlete is in frame"],
-  ["body", "Full body is visible"],
-  ["angle", "Camera angle matches the protocol"],
-  ["light", "Lighting is even"],
-  ["marks", "Required markings are visible"],
-] as const;
+type Step = "brief" | "capture" | "timer" | "review";
 
-type CheckId = (typeof CHECKS)[number][0];
-type Step = "brief" | "height-method" | "height-capture" | "checks" | "capture" | "review";
+interface Pending {
+  draft: Draft;
+  keyFrame: string | null;
+  clip: Blob | null;
+}
+
+const RECORD_PREF = "athletevision.recordClip";
+const CAL_PREFIX = "athletevision.calibration.";
 
 export default function AssessmentPage() {
   return (
@@ -50,6 +55,7 @@ export default function AssessmentPage() {
 }
 
 function AssessmentBody() {
+  const t = useT();
   const search = useSearchParams();
   const athleteId = search.get("athleteId") ?? "";
   const testCode = search.get("testCode") ?? "";
@@ -58,59 +64,65 @@ function AssessmentBody() {
   const athlete = db?.athletes.find((item) => item.id === athleteId);
 
   useEffect(() => {
-    document.title = protocol ? `${protocol.name} · AthleteVision` : "Assessment · AthleteVision";
-  }, [protocol]);
+    document.title = protocol ? `${t(protocol.name)} · AthleteVision` : "Assessment · AthleteVision";
+  }, [protocol, t]);
 
   return (
     <Screen>
-      {!protocol || !athlete ? (
-        <p>This assessment could not be opened.</p>
-      ) : (
-        <Session athleteId={athlete.id} protocol={protocol} />
-      )}
+      {!protocol || !athlete ? <p>{t("This assessment could not be opened.")}</p> : <Session athleteId={athlete.id} protocol={protocol} />}
     </Screen>
   );
 }
 
+function loadCalibration(code: string): Calibration | null {
+  try {
+    const raw = window.localStorage.getItem(CAL_PREFIX + code);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Calibration;
+    if (!parsed || typeof parsed !== "object" || !parsed.width || !parsed.height) return null;
+    return { ...emptyCalibration(parsed.width, parsed.height), marks: parsed.marks ?? {}, lines: parsed.lines ?? {} };
+  } catch {
+    return null;
+  }
+}
+
+function storeCalibration(code: string, calibration: Calibration) {
+  try {
+    if (!calibration.width) return;
+    window.localStorage.setItem(CAL_PREFIX + code, JSON.stringify(calibration));
+  } catch {
+    // Not kept; the coach marks the setup again next time.
+  }
+}
+
 function Session({ athleteId, protocol }: { athleteId: string; protocol: Protocol }) {
+  const { t, lang } = useI18n();
   const router = useRouter();
   const { db, commit } = useStore();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
+  const plan = useMemo(() => capturePlan(protocol.code), [protocol.code]);
   const [step, setStep] = useState<Step>("brief");
-  const [checks, setChecks] = useState<Record<CheckId, boolean>>({
-    athlete: false,
-    body: false,
-    angle: false,
-    light: false,
-    marks: false,
-  });
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   const [manualValue, setManualValue] = useState("");
   const [assessmentId, setAssessmentId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [heightCalibration, setHeightCalibration] = useState<HeightCalibration | null>(null);
-  const [heightReferenceCm, setHeightReferenceCm] = useState("");
-  const [heightProcessing, setHeightProcessing] = useState(false);
-  const [heightCamera, setHeightCamera] = useState<"off" | "live" | "blocked">("off");
-  const [heightQuality, setHeightQuality] = useState<number | null>(null);
-  const [heightAnnotatedImage, setHeightAnnotatedImage] = useState<string | null>(null);
-  const [pendingVideo, setPendingVideo] = useState<Blob | null>(null);
   const [saving, setSaving] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [recordClip, setRecordClip] = useState(true);
+  const [calibration, setCalibration] = useState<Calibration | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
   const booted = useRef(false);
-  const heightVideoRef = useRef<HTMLVideoElement | null>(null);
+  const canRecord = useMemo(() => typeof window !== "undefined" && pickRecorderType(true) != null, []);
 
   useEffect(() => {
-    if (protocol.code !== "height") return;
     try {
-      setHeightCalibration(getHeightCalibration());
-    } catch (calibrationError) {
-      setError(
-        calibrationError instanceof Error
-          ? calibrationError.message
-          : "Saved height calibration could not be read.",
-      );
+      const saved = window.localStorage.getItem(RECORD_PREF);
+      if (saved === "0") setRecordClip(false);
+    } catch {
+      // default stays on
     }
+    setCalibration(loadCalibration(protocol.code));
   }, [protocol.code]);
 
   useEffect(() => {
@@ -119,9 +131,9 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     const open = resumableAssessment(db, athlete.id, protocol.code);
     if (open) {
       setAssessmentId(open.id);
-      setNotice("Continuing the open session from the last two hours.");
+      setNotice(t("Continuing the open session from the last two hours."));
     }
-  }, [db, athlete, protocol.code]);
+  }, [db, athlete, protocol.code, t]);
 
   useEffect(() => {
     if (db && athlete && !canCapture(consentFor(db, athlete.id))) {
@@ -129,200 +141,193 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     }
   }, [db, athlete, router]);
 
-  if (!db || !athlete || !db.session) return null;
+  const context = useMemo(() => {
+    if (!db || !athlete) return null;
+    const height = latestValue(db, athlete.id, "height");
+    const variant = resolveVariant(protocol.code, athlete.dob, athlete.sex);
+    return {
+      athlete: { heightCm: height, sex: athlete.sex, dob: athlete.dob },
+      windowMs: variant.windowMs ?? null,
+      ballKg: variant.ballKg ?? null,
+    };
+  }, [db, athlete, protocol.code]);
+
+  if (!db || !athlete || !db.session || !context) return null;
   if (!canCapture(consentFor(db, athlete.id))) return null;
 
   const variant = resolveVariant(protocol.code, athlete.dob, athlete.sex);
   const attempts = assessmentId ? attemptsFor(db, assessmentId) : [];
   const best = pickBest(attempts, protocol.higherIsBetter);
   const full = attempts.length >= protocol.attempts;
-  const frameReady = CHECKS.every(([id]) => checks[id]);
-  const mode = recordMode(protocol.code);
-  const filmed = mode !== "none";
-  const stepNames = filmed ? ["Protocol", "Frame", "Record", "Result"] : ["Protocol", "Result"];
-  const stepIndex = step === "brief" ? 0 : step === "checks" ? 1 : step === "capture" ? 2 : filmed ? 3 : 1;
+  const manualAllowed = allowsManualEntry(protocol.code);
+  const stepNames = [t("Protocol"), plan ? t("Capture") : protocol.capture === "timer" ? t("Time") : t("Enter"), t("Result")];
+  const stepIndex = step === "brief" ? 0 : step === "review" ? 2 : 1;
 
-  function beginManual() {
-    setHeightAnnotatedImage(null);
-    setHeightQuality(null);
-    setDraft({
-      value: null,
-      confidence: null,
-      validity: "valid",
-      method: "manual",
-      invalidReason: null,
-      feedback: "Entered by the assessor. The app did not measure this attempt.",
-      modelVersion: null,
-      durationMs: null,
+  function setRecordPref(on: boolean) {
+    setRecordClip(on);
+    try {
+      window.localStorage.setItem(RECORD_PREF, on ? "1" : "0");
+    } catch {
+      // not persisted
+    }
+  }
+
+  function beginManual(feedback = "Entered by the assessor. The app did not measure this attempt.") {
+    setPending({
+      draft: {
+        value: null,
+        confidence: null,
+        validity: "valid",
+        method: "manual",
+        invalidReason: null,
+        feedback,
+        modelVersion: null,
+        durationMs: null,
+        details: { source: "manual", quality: null, events: [], metrics: {} },
+      },
+      keyFrame: null,
+      clip: null,
     });
     setManualValue("");
     setError("");
     setStep("review");
   }
 
-  function captureCanvas(): HTMLCanvasElement | null {
-    const video = heightVideoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
-      setError("Camera feed is not ready. Wait for the full-body preview, then try again.");
-      return null;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const context = canvas.getContext("2d");
-    if (!context) {
-      setError("The camera frame could not be captured. Try again or use manual entry.");
-      return null;
-    }
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas;
+  function openCamera(withFile: File | null) {
+    setError("");
+    setNotice("");
+    setFile(withFile);
+    // The capture screen asks for the location tag once the camera or video is open.
+    setStep("capture");
   }
 
-  async function calibrateHeight() {
-    const knownHeightCm = Number(heightReferenceCm);
-    if (!Number.isFinite(knownHeightCm) || knownHeightCm < 50 || knownHeightCm > 250) {
-      setError("Enter the reference person's measured height from 50 to 250 cm.");
-      return;
-    }
-    const canvas = captureCanvas();
-    if (!canvas) return;
-    setError("");
-    setHeightProcessing(true);
-    try {
-      const result = await calibrateFromCanvas(canvas, knownHeightCm);
-      if (!result.success || !result.calibration) {
-        setError(result.errorMessage || "Calibration failed. Adjust framing and try again.");
-        return;
-      }
-      saveHeightCalibration(result.calibration);
-      setHeightCalibration(result.calibration);
-      setNotice(`Calibration saved using a ${knownHeightCm} cm reference.`);
-    } catch (calibrationError) {
-      setError(
-        calibrationError instanceof Error
-          ? `Calibration could not be saved: ${calibrationError.message}`
-          : "Calibration could not be saved. Check browser storage and retry.",
-      );
-    } finally {
-      setHeightProcessing(false);
-    }
-  }
-
-  async function captureHeight() {
-    if (!heightCalibration || !isValidHeightCalibration(heightCalibration)) {
-      setError("Calibrate with a person of known measured height before estimating.");
-      return;
-    }
-    const canvas = captureCanvas();
-    if (!canvas) return;
-    setError("");
-    setHeightProcessing(true);
-    try {
-      const result = await estimateHeightFromCanvas(canvas, heightCalibration);
-      if (!result.success || result.heightCm == null) {
-        setError(result.errorMessage || "Height could not be estimated from this frame. Adjust the setup and retry.");
-        return;
-      }
-      setHeightAnnotatedImage(result.annotatedImageUrl ?? null);
-      setHeightQuality(result.qualityScore ?? null);
-      setDraft({
-        value: result.heightCm,
-        confidence: null,
-        validity: "valid",
+  function onCaptured(result: CaptureResult) {
+    const o = result.outcome;
+    setCalibration(result.calibration);
+    storeCalibration(protocol.code, result.calibration);
+    const details: AttemptDetails = { source: result.source, quality: o.quality, events: o.events, metrics: o.details };
+    setPending({
+      draft: {
+        value: o.value == null ? null : roundTo(o.value, protocol.precision),
+        confidence: o.confidence == null ? null : Math.round(o.confidence),
+        validity: o.validity,
         method: "ai",
-        invalidReason: null,
-        feedback:
-          "Camera estimate based on a calibrated silhouette and feet baseline. This heuristic has not been validated against a stadiometer and is not a certified measurement.",
-        modelVersion: "mediapipe-height-silhouette-calibration-1",
-        durationMs: null,
-      });
-      setHeightCamera("off");
-      setStep("review");
-    } catch (heightError) {
-      setError(
-        heightError instanceof Error
-          ? `Height inference failed: ${heightError.message}`
-          : "Height inference failed. Retry capture or enter a manual measurement.",
-      );
-    } finally {
-      setHeightProcessing(false);
-    }
+        invalidReason: o.invalidReason,
+        feedback: o.feedback,
+        modelVersion: o.modelVersion,
+        durationMs: o.durationMs,
+        details,
+      },
+      keyFrame: result.keyFrame,
+      clip: result.clip,
+    });
+    setManualValue("");
+    setError("");
+    setStep("review");
   }
 
-  async function save(next: Draft) {
+  function onTimed(result: TimerResult) {
+    setPending({
+      draft: {
+        value: result.value == null ? null : roundTo(result.value, protocol.precision),
+        confidence: null,
+        validity: result.validity,
+        method: "timer",
+        invalidReason: result.invalidReason,
+        feedback: result.feedback,
+        modelVersion: result.modelVersion,
+        durationMs: result.durationMs,
+        details: { source: result.source, quality: null, events: result.events, metrics: result.metrics },
+      },
+      keyFrame: null,
+      clip: null,
+    });
+    setError("");
+    setStep("review");
+  }
+
+  async function save(next: Draft, extras: { keyFrame: string | null; clip: Blob | null }) {
     if (!db?.session || !athlete || saving) return;
     let value = next.value;
     if (next.method === "manual") {
       const parsed = parseMeasurement(manualValue, protocol);
       if (parsed == null) {
-        setError(
-          protocol.code === "endurance"
-            ? "Enter the finish time in seconds."
-            : `Enter a value in ${protocol.unit}.`,
-        );
+        setError(protocol.code === "endurance" ? t("Enter the finish time as minutes:seconds, for example 3:12.5.") : t("Enter a value in {unit}.", { unit: protocol.unit }));
         return;
       }
       value = parsed;
     }
-    if (value == null || next.validity === "recapture") {
-      setError("There is no result to save.");
+    if (next.validity === "recapture") {
+      setError(t("There is no result to save. Retake the attempt."));
+      return;
+    }
+    if (value == null && next.validity === "valid") {
+      setError(t("There is no result to save."));
       return;
     }
     if (attempts.length >= protocol.attempts) {
-      setError("This session already has every attempt the protocol allows.");
+      setError(t("This session already has every attempt the protocol allows."));
       return;
     }
-    const newId = assessmentId ?? crypto.randomUUID();
-    const attemptId = crypto.randomUUID();
-    const mediaId = pendingVideo ? crypto.randomUUID() : null;
     setSaving(true);
+    const attemptId = crypto.randomUUID();
+    const media: Array<{ id: string; kind: MediaKind; localRef: string; mime: string; bytes: number }> = [];
+    let mediaNote = "";
     try {
-      if (pendingVideo && mediaId) {
-        await putLocalVideo(mediaId, pendingVideo);
+      if (extras.clip) {
+        const id = crypto.randomUUID();
+        await putClip(id, extras.clip, "clip");
+        media.push({ id, kind: "clip", localRef: CLIP_PREFIX + id, mime: extras.clip.type, bytes: extras.clip.size });
       }
-      commit((current) =>
-        saveAttempt(current, {
-          id: attemptId,
-          assessmentId,
-          newAssessmentId: newId,
-          athleteId: athlete.id,
-          assessorName: current.session?.name || "Coach",
-          testCode: protocol.code,
-          variantLabel: variant.label,
-          deviceInfo: deviceLabel(),
-          value,
-          confidence: next.confidence,
-          validity: next.validity,
-          method: next.method,
-          invalidReason: next.invalidReason,
-          feedback: next.feedback,
-          durationMs: next.durationMs,
-          modelVersion: next.modelVersion,
-          mediaId,
-          localRef: mediaId ? localVideoRef(mediaId) : null,
-        }),
-      );
-      setAssessmentId(newId);
-      setDraft(null);
-      setPendingVideo(null);
-      setManualValue("");
-      setStep("brief");
-      setError("");
-      setNotice(
-        mediaId
-          ? "Attempt and video saved on this phone. Nothing was uploaded."
-          : "Attempt saved on this device.",
-      );
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? `Could not save the local video: ${saveError.message}`
-          : "Could not save the local video on this phone.",
-      );
-    } finally {
-      setSaving(false);
+      if (extras.keyFrame) {
+        const blob = dataUrlToBlob(extras.keyFrame);
+        if (blob) {
+          const id = crypto.randomUUID();
+          await putClip(id, blob, "still");
+          media.push({ id, kind: "still", localRef: STILL_PREFIX + id, mime: blob.type, bytes: blob.size });
+        }
+      }
+    } catch {
+      mediaNote = ` ${t("The video could not be stored on this phone, so the result was saved without it.")}`;
     }
+    const newId = assessmentId ?? crypto.randomUUID();
+    const index = attempts.length + 1;
+    commit((current) =>
+      saveAttempt(current, {
+        id: attemptId,
+        assessmentId,
+        newAssessmentId: newId,
+        athleteId: athlete.id,
+        assessorName: current.session?.name || "Coach",
+        testCode: protocol.code,
+        variantLabel: variant.label,
+        deviceInfo: deviceLabel(),
+        value: next.validity === "invalid" ? value ?? null : value,
+        confidence: next.confidence,
+        validity: next.validity,
+        method: next.method,
+        invalidReason: next.invalidReason,
+        feedback: next.feedback,
+        durationMs: next.durationMs,
+        modelVersion: next.modelVersion,
+        details: next.details ?? null,
+        geo: currentGeo(),
+        media,
+      }),
+    );
+    setSaving(false);
+    setAssessmentId(newId);
+    setPending(null);
+    setManualValue("");
+    setStep("brief");
+    setError("");
+    const left = protocol.attempts - index;
+    setNotice(
+      `${t("Attempt {n} saved on this device.", { n: index })}${left > 0 ? ` ${t("{n} left.", { n: left })}` : ""}${mediaNote}`,
+    );
   }
+
+  const announcement = `${athlete.name}, ${athlete.externalId}. ${t(protocol.name)}, ${t("attempt")} ${attempts.length + 1}. ${new Date().toLocaleDateString(localeOf(lang), { day: "numeric", month: "long", year: "numeric" })}.`;
 
   return (
     <>
@@ -330,22 +335,24 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         <Link href={`/athletes/detail?id=${encodeURIComponent(athlete.id)}`}>{athlete.name}</Link>
         {" · "}
         {athlete.externalId}
+        {" · "}
+        {ageYears(athlete.dob)} {t("years")}
       </p>
       <div className="page-head">
         <div>
-          <h1>{protocol.name}</h1>
+          <h1>{t(protocol.name)}</h1>
           <p className="lede">
-            {variant.label}. {scoringLabel(protocol)}. {variant.detail}
+            {t(variant.label)}. {t(scoringLabel(protocol))}. {t(variant.detail)}
           </p>
         </div>
         {assessmentId && attempts.length > 0 ? (
           <Link className="btn btn-ghost" href={`/report?id=${encodeURIComponent(assessmentId)}`}>
-            Open report
+            {t("Open report")}
           </Link>
         ) : null}
       </div>
 
-      <div className="steps" aria-label="Assessment steps">
+      <div className="steps" aria-label={t("Assessment steps")}>
         {stepNames.map((name, index) => (
           <span key={name} className={index === stepIndex ? "is-on" : undefined}>
             {name}
@@ -362,334 +369,253 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       {step === "brief" ? (
         <Brief
           protocol={protocol}
+          plan={plan}
           full={full}
-          filmed={filmed}
-          onNext={() => {
-            setError("");
-            if (protocol.code === "height") setStep("height-method");
-            else if (filmed) setStep("checks");
-            else beginManual();
+          attemptNumber={attempts.length + 1}
+          manualAllowed={manualAllowed}
+          recordClip={recordClip && canRecord}
+          canRecord={canRecord}
+          onRecordClip={setRecordPref}
+          onCamera={() => openCamera(null)}
+          onFile={() => fileInput.current?.click()}
+          onManual={() => beginManual()}
+          onTimer={() => {
+            warmGeo();
+            setStep("timer");
           }}
           onSeparate={
             assessmentId
               ? () => {
                   setAssessmentId(null);
-                  setDraft(null);
-                  setNotice("New session. Earlier attempts stay in their own report.");
+                  setPending(null);
+                  setNotice(t("New session. Earlier attempts stay in their own report."));
                 }
               : undefined
           }
         />
       ) : null}
 
-      {step === "height-method" ? (
-        <section>
-          <h2>Choose height measurement method</h2>
-          <p className="note">
-            AI height requires a reference calibration in this camera setup. It is an estimate, not a stadiometer
-            reading. Manual entry preserves the value entered by the coach.
-          </p>
-          <div className="actions" style={{ marginTop: 20 }}>
-            <button className="btn btn-primary" type="button" onClick={() => { setError(""); setStep("height-capture"); }}>
-              AI measurement
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={beginManual}>
-              Manual entry
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setStep("brief")}>
-              Back
-            </button>
-          </div>
-          {error ? <p className="error">{error}</p> : null}
-        </section>
-      ) : null}
+      <input
+        ref={fileInput}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        hidden
+        onChange={(event) => {
+          const picked = event.target.files?.[0] ?? null;
+          event.target.value = "";
+          if (!picked) return;
+          if (picked.size > 1024 * 1024 * 1024) {
+            setError(t("This video is larger than 1 GB. Trim it to the attempt and try again."));
+            return;
+          }
+          openCamera(picked);
+        }}
+      />
 
-      {step === "height-capture" ? (
-        <section>
-          <h2>Calibrated camera estimate</h2>
-          <p className="note" style={{ marginTop: 12 }}>
-            Use the same camera position, distance, and floor baseline for calibration and measurement. This method
-            cannot correct for camera perspective changes.
-          </p>
-          <CameraView
-            videoRef={heightVideoRef}
-            cameraState={heightCamera}
-            onCameraState={setHeightCamera}
-            onCameraError={setError}
-            allowCameraSwitch
-            guideLineFraction={heightCalibration?.feetLineFrac ?? 0.92}
-          />
-          {!heightCalibration ? (
-            <div className="block">
-              <p className="section-label">Calibrate first</p>
-              <p className="field-hint">
-                Enter a reference person's separately measured height, stand them in the same position, then capture
-                calibration. Calibration is stored on this device.
-              </p>
-              <label className="field" style={{ maxWidth: 360 }}>
-                <span className="field-label">Reference height (cm)</span>
-                <input
-                  className="input"
-                  type="number"
-                  min="50"
-                  max="250"
-                  step="0.1"
-                  value={heightReferenceCm}
-                  onChange={(event) => setHeightReferenceCm(event.target.value)}
-                />
-              </label>
-            </div>
-          ) : (
-            <p className="field-hint">
-              Calibrated with {heightCalibration.referenceHeightCm} cm on {heightCalibration.referenceImageWidth} ×{" "}
-              {heightCalibration.referenceImageHeight} pixels. Recalibrate if camera placement changes.
-            </p>
-          )}
-          {error ? <p className="error" role="alert">{error}</p> : null}
-          <div className="actions" style={{ marginTop: 20 }}>
-            {heightCamera !== "live" ? (
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={heightProcessing}
-                onClick={() => { setError(""); setHeightCamera("live"); }}
-              >
-                {heightCamera === "blocked" ? "Retry camera" : "Start camera"}
-              </button>
-            ) : heightProcessing ? (
-              <button className="btn btn-primary" type="button" disabled>
-                Processing captured frame…
-              </button>
-            ) : !heightCalibration ? (
-              <button className="btn btn-primary" type="button" onClick={() => void calibrateHeight()}>
-                Capture calibration frame
-              </button>
-            ) : (
-              <>
-                <button className="btn btn-primary" type="button" onClick={() => void captureHeight()}>
-                  Capture and estimate height
-                </button>
-                <button className="btn btn-ghost" type="button" onClick={() => setHeightCalibration(null)}>
-                  Recalibrate
-                </button>
-              </>
-            )}
-            <button
-              className="btn btn-ghost"
-              type="button"
-              disabled={heightProcessing}
-              onClick={() => { setHeightCamera("off"); setError(""); setStep("height-method"); }}
-            >
-              Back
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      {step === "checks" ? (
-        <section>
-          <h2>Frame</h2>
-          <p className="note" style={{ marginTop: 12 }}>
-            Confirm the setup, then the camera opens full screen. {protocol.framing}
-          </p>
-          <div style={{ marginTop: 12 }}>
-            {CHECKS.map(([id, label]) => (
-              <label key={id} className="check">
-                <input
-                  type="checkbox"
-                  checked={checks[id]}
-                  onChange={() => setChecks((current) => ({ ...current, [id]: !current[id] }))}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-          <div className="actions" style={{ marginTop: 24 }}>
-            <button
-              className="btn btn-ghost"
-              type="button"
-              onClick={() =>
-                setChecks({ athlete: true, body: true, angle: true, light: true, marks: true })
-              }
-            >
-              Mark frame ready
-            </button>
-            <button className="btn btn-primary" type="button" disabled={!frameReady} onClick={() => setStep("capture")}>
-              Continue to recording
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setStep("brief")}>
-              Back
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      {step === "capture" && mode !== "none" ? (
-        <Recorder
-          mode={mode}
-          title={protocol.name}
-          hint={protocol.framing}
-          limitMs={recordWindowMs(protocol.code, variant.group)}
-          allowManual={allowsManualEntry(protocol.code)}
-          onClose={() => setStep("checks")}
-          onManual={() => {
-            setPendingVideo(null);
-            setDraft({
-              value: null,
-              confidence: null,
-              validity: "valid",
-              method: "manual",
-              invalidReason: null,
-              feedback: "Entered by the assessor. The camera was not used.",
-              modelVersion: null,
-              durationMs: null,
-            });
-            setManualValue("");
-            setError("");
-            setStep("review");
+      {step === "capture" && plan ? (
+        <CaptureScreen
+          plan={plan}
+          title={t(protocol.name)}
+          context={context}
+          file={file}
+          recordClip={recordClip && canRecord && !file}
+          announcement={announcement}
+          initialCalibration={calibration}
+          onClose={() => {
+            setFile(null);
+            setStep("brief");
           }}
-          onDone={(live) => {
-            setPendingVideo(live.videoBlob ?? null);
-            setDraft(draftFromLive(live));
-            setManualValue("");
-            setError("");
-            setStep("review");
+          onResult={(result) => {
+            setFile(null);
+            onCaptured(result);
           }}
         />
       ) : null}
 
-      {step === "review" && draft ? (
+      {step === "timer" ? (
+        <EnduranceTimer
+          title={t(protocol.name)}
+          distanceM={variant.distanceM ?? 800}
+          onClose={() => setStep("brief")}
+          onResult={onTimed}
+        />
+      ) : null}
+
+      {step === "review" && pending ? (
         <Review
           protocol={protocol}
-          draft={draft}
-          heightAnnotatedImage={draft.method === "ai" ? heightAnnotatedImage : null}
-          heightQuality={draft.method === "ai" ? heightQuality : null}
-          hasLocalVideo={pendingVideo != null && pendingVideo.size > 0}
-          localVideoBytes={pendingVideo?.size ?? 0}
+          pending={pending}
+          athleteHeight={context.athlete.heightCm}
+          athleteDob={athlete.dob}
+          athleteSex={athlete.sex}
           manualValue={manualValue}
+          saving={saving}
           onManual={setManualValue}
           onRetake={() => {
-            setDraft(null);
-            setPendingVideo(null);
+            setPending(null);
             setError("");
-            setStep(draft.method === "ai" && protocol.code === "height" ? "height-capture" : filmed ? "capture" : protocol.code === "height" ? "height-method" : "brief");
+            if (pending.draft.method === "ai" && plan) openCamera(null);
+            else if (pending.draft.method === "timer") setStep("timer");
+            else setStep("brief");
           }}
           onManualInstead={
-            allowsManualEntry(protocol.code)
-              ? () => {
-                  setPendingVideo(null);
-                  setDraft({
-                    value: null,
-                    confidence: null,
-                    validity: "valid",
-                    method: "manual",
-                    invalidReason: null,
-                    feedback: "Entered by the assessor after the measured attempt was set aside.",
-                    modelVersion: null,
-                    durationMs: draft.durationMs,
-                  });
-                  setManualValue("");
-                  setError("");
-                }
+            manualAllowed && pending.draft.method !== "manual"
+              ? () => beginManual("Entered by the assessor after the measured attempt was set aside.")
               : undefined
           }
-          onSave={(next) => {
-            void save(next);
-          }}
-          saving={saving}
+          onSave={(draft) => void save(draft, { keyFrame: pending.keyFrame, clip: pending.clip })}
           error={error}
         />
       ) : null}
 
       {attempts.length > 0 ? (
         <section className="block">
-          <h2>This session</h2>
-          <AttemptTable
-            protocol={protocol}
-            attempts={attempts}
-            bestId={best?.id ?? null}
-            mediaByAttempt={Object.fromEntries(
-              (db?.media ?? [])
-                .filter((item) => attempts.some((attempt) => attempt.id === item.attemptId))
-                .map((item) => [item.attemptId, item.id]),
-            )}
-          />
+          <h2>{t("This session")}</h2>
+          <AttemptTable protocol={protocol} attempts={attempts} bestId={best?.id ?? null} />
           {full && assessmentId ? (
             <div className="actions" style={{ marginTop: 20 }}>
               <Link className="btn btn-primary" href={`/report?id=${encodeURIComponent(assessmentId)}`}>
-                Finish and open report
+                {t("Finish and open report")}
+              </Link>
+              <Link className="btn btn-ghost" href={`/athletes/detail?id=${encodeURIComponent(athlete.id)}`}>
+                {t("Next test")}
               </Link>
             </div>
           ) : null}
         </section>
       ) : null}
-      {error && step !== "review" && step !== "height-method" && step !== "height-capture" ? (
-        <p className="error">{error}</p>
-      ) : null}
+      {error && step !== "review" ? <p className="error">{error}</p> : null}
     </>
   );
 }
 
 function Brief({
   protocol,
+  plan,
   full,
-  filmed,
-  onNext,
+  attemptNumber,
+  manualAllowed,
+  recordClip,
+  canRecord,
+  onRecordClip,
+  onCamera,
+  onFile,
+  onManual,
+  onTimer,
   onSeparate,
 }: {
   protocol: Protocol;
+  plan: CapturePlan | null;
   full: boolean;
-  filmed: boolean;
-  onNext: () => void;
+  attemptNumber: number;
+  manualAllowed: boolean;
+  recordClip: boolean;
+  canRecord: boolean;
+  onRecordClip: (on: boolean) => void;
+  onCamera: () => void;
+  onFile: () => void;
+  onManual: () => void;
+  onTimer: () => void;
   onSeparate?: () => void;
 }) {
+  const t = useT();
+  const timer = protocol.capture === "timer";
   return (
     <div className="grid-2">
       <section>
-        <p className="section-label">Objective</p>
-        <p>{protocol.objective}</p>
-        <div className="block">
-          <p className="section-label">Procedure</p>
-          <ol className="quiet-list">
-            {protocol.procedure.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ol>
-        </div>
-        <div className="actions" style={{ marginTop: 28 }}>
-          <button className="btn btn-primary" type="button" disabled={full} onClick={onNext}>
-            {full ? "Session complete" : filmed ? "Check the frame" : "Enter result"}
-          </button>
+        {plan ? (
+          <div className="capture-brief">
+            <SetupDiagram kind={plan.diagram} />
+            <p className="capture-brief-place">{t(plan.placement)}</p>
+          </div>
+        ) : null}
+        <div className="actions" style={{ marginTop: 20 }}>
+          {full ? (
+            <button className="btn btn-primary" type="button" disabled>
+              {t("Session complete")}
+            </button>
+          ) : plan ? (
+            <>
+              <button className="btn btn-primary" type="button" onClick={onCamera}>
+                {attemptNumber > 1 ? t("Attempt {n}: open camera", { n: attemptNumber }) : t("Open camera")}
+              </button>
+              <button className="btn btn-ghost" type="button" onClick={onFile}>
+                {t("Analyse a video")}
+              </button>
+              {manualAllowed ? (
+                <button className="btn btn-ghost" type="button" onClick={onManual}>
+                  {t("Enter manually")}
+                </button>
+              ) : null}
+            </>
+          ) : timer ? (
+            <>
+              <button className="btn btn-primary" type="button" onClick={onTimer}>
+                {t("Open the timer")}
+              </button>
+              <button className="btn btn-ghost" type="button" onClick={onManual}>
+                {t("Enter manually")}
+              </button>
+            </>
+          ) : (
+            <button className="btn btn-primary" type="button" onClick={onManual}>
+              {t("Enter result")}
+            </button>
+          )}
           {onSeparate ? (
             <button className="btn btn-ghost" type="button" onClick={onSeparate}>
-              Start a separate session
+              {t("Start a separate session")}
             </button>
           ) : null}
         </div>
+        {plan && !full ? (
+          <label className="check" style={{ marginTop: 14 }}>
+            <input type="checkbox" checked={recordClip} disabled={!canRecord} onChange={(event) => onRecordClip(event.target.checked)} />
+            {canRecord ? t("Save the attempt video on this phone") : t("This phone cannot record video here")}
+          </label>
+        ) : null}
+        <div className="block">
+          <p className="section-label">{t("Objective")}</p>
+          <p>{t(protocol.objective)}</p>
+        </div>
+        <div className="block">
+          <p className="section-label">{t("Procedure")}</p>
+          <ol className="quiet-list">
+            {protocol.procedure.map((item) => (
+              <li key={item}>{t(item)}</li>
+            ))}
+          </ol>
+        </div>
       </section>
       <section>
-        <p className="section-label">Equipment</p>
+        <p className="section-label">{t("Equipment")}</p>
         <ul className="quiet-list">
           {protocol.equipment.map((item) => (
-            <li key={item}>{item}</li>
+            <li key={item}>{t(item)}</li>
           ))}
         </ul>
         <div className="block">
-          <p className="section-label">A valid attempt</p>
+          <p className="section-label">{t("A valid attempt")}</p>
           <ul className="quiet-list">
             {protocol.valid.map((item) => (
-              <li key={item}>{item}</li>
+              <li key={item}>{t(item)}</li>
             ))}
           </ul>
         </div>
         {protocol.invalid.length > 0 ? (
           <div className="block">
-            <p className="section-label">Fouls</p>
+            <p className="section-label">{t("Fouls")}</p>
             <ul className="quiet-list">
               {protocol.invalid.map((item) => (
-                <li key={item}>{item}</li>
+                <li key={item}>{t(item)}</li>
               ))}
             </ul>
+          </div>
+        ) : null}
+        {plan ? (
+          <div className="block">
+            <p className="section-label">{t("How the camera scores it")}</p>
+            <p className="note">{t(protocol.framing)}</p>
           </div>
         ) : null}
       </section>
@@ -699,47 +625,56 @@ function Brief({
 
 function Review({
   protocol,
-  draft,
-  heightAnnotatedImage,
-  heightQuality,
-  hasLocalVideo,
-  localVideoBytes,
+  pending,
+  athleteHeight,
+  athleteDob,
+  athleteSex,
   manualValue,
+  saving,
   onManual,
   onRetake,
   onManualInstead,
   onSave,
-  saving,
   error,
 }: {
   protocol: Protocol;
-  draft: Draft;
-  heightAnnotatedImage: string | null;
-  heightQuality: number | null;
-  hasLocalVideo: boolean;
-  localVideoBytes: number;
+  pending: Pending;
+  athleteHeight: number | null;
+  athleteDob: string;
+  athleteSex: "male" | "female";
   manualValue: string;
+  saving: boolean;
   onManual: (value: string) => void;
   onRetake: () => void;
   onManualInstead?: () => void;
   onSave: (draft: Draft) => void;
-  saving: boolean;
   error: string;
 }) {
+  const t = useT();
+  const { draft, keyFrame, clip } = pending;
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState(protocol.invalid[0] ?? "Invalid attempt");
+  const [clipUrl, setClipUrl] = useState<string | null>(null);
   const recapture = draft.validity === "recapture";
   const manual = draft.method === "manual";
   const low = draft.confidence != null && draft.confidence < CONFIDENCE_THRESHOLD;
+  const events = draft.details?.events ?? [];
+  const quality = draft.details?.quality ?? null;
+  const geo = currentGeo();
+
+  useEffect(() => {
+    if (!clip) return;
+    const url = URL.createObjectURL(clip);
+    setClipUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [clip]);
+
+  const weightValue = protocol.code === "weight" ? Number(manualValue) : NaN;
+  const bmi = protocol.code === "weight" && athleteHeight && Number.isFinite(weightValue) && weightValue > 0 ? bmiReading(athleteHeight, weightValue, athleteDob, athleteSex) : null;
 
   function commitDraft() {
     if (rejecting) {
-      onSave({
-        ...draft,
-        validity: "invalid",
-        invalidReason: reason,
-        feedback: "Assessor marked this attempt invalid.",
-      });
+      onSave({ ...draft, validity: "invalid", invalidReason: reason, feedback: "Assessor marked this attempt invalid." });
       return;
     }
     onSave(draft);
@@ -747,122 +682,108 @@ function Review({
 
   return (
     <section>
-      <h2>Result</h2>
+      <h2>{t("Result")}</h2>
       {manual ? (
         <label className="field" style={{ maxWidth: 360 }}>
-          <span className="field-label">
-            {protocol.code === "endurance" ? "Finish time in seconds" : `Value (${protocol.unit})`}
-          </span>
-          <input
-            className="input"
-            inputMode="decimal"
-            value={manualValue}
-            onChange={(event) => onManual(event.target.value)}
-          />
-          {protocol.code === "endurance" ? (
-            <span className="field-hint">Enter total seconds. A time of 3:12.5 is 192.5.</span>
-          ) : null}
+          <span className="field-label">{protocol.code === "endurance" ? t("Finish time (min:sec)") : `${t("Value")} (${protocol.unit})`}</span>
+          <input className="input" inputMode={protocol.code === "endurance" ? "text" : "decimal"} value={manualValue} onChange={(event) => onManual(event.target.value)} autoFocus />
+          {protocol.code === "endurance" ? <span className="field-hint">{t("For example 3:12.5, or total seconds such as 192.5.")}</span> : null}
+          {protocol.code === "weight" ? <span className="field-hint">{t("Round to the nearest kilogram.")}</span> : null}
         </label>
       ) : (
         <p className="result-value" style={{ marginTop: 18 }}>
           {draft.value == null ? "—" : formatMeasurement(draft.value, protocol)}
-          <span className="result-unit">{protocol.unit}</span>
+          <span className="result-unit">{protocol.code === "endurance" ? "min:s" : protocol.unit}</span>
         </p>
       )}
-      <p style={{ marginTop: 18 }}>
+      <p style={{ marginTop: 14 }}>
         <span className={recapture ? "pill pill-warn" : draft.validity === "invalid" || rejecting ? "pill pill-bad" : "pill pill-good"}>
-          {rejecting ? "Invalid" : statusLabel(draft.validity)}
+          {rejecting ? t("Invalid") : t(statusLabel(draft.validity))}
         </span>{" "}
-        <span className="pill">{manual ? "Manual" : "AI"}</span>
+        <span className="pill">{t(methodLabel(draft.method))}</span>{" "}
+        {draft.details?.source === "file" ? <span className="pill">{t("From a video")}</span> : null}{" "}
+        {quality ? <span className={quality === "high" ? "pill pill-good" : quality === "low" ? "pill pill-warn" : "pill"}>{t(`Quality: ${quality}`)}</span> : null}
       </p>
-      {heightAnnotatedImage ? (
-        <figure style={{ maxWidth: 520, margin: "20px 0" }}>
-          {/* This annotation is rendered from the captured frame, not a live preview. */}
-          <img
-            src={heightAnnotatedImage}
-            alt="Captured frame annotated with detected head vertex and feet baseline"
-            style={{ display: "block", width: "100%", borderRadius: 12 }}
-          />
-          {heightQuality != null ? (
-            <figcaption className="field-hint">
-              Capture-quality heuristic: {heightQuality}/100. This is not a validated accuracy or confidence score.
-            </figcaption>
-          ) : null}
+
+      {bmi ? (
+        <p className="note" style={{ marginTop: 14 }}>
+          {t("BMI {bmi}", { bmi: bmi.bmi.toFixed(1) })} · {t(bmi.category)}
+          {bmi.basis ? ` · ${t(bmi.basis)}` : ""}
+        </p>
+      ) : null}
+
+      {keyFrame ? (
+        <figure className="evidence">
+          <img src={keyFrame} alt={t("Frame used for the result, with the measurement drawn on it")} />
         </figure>
       ) : null}
+
       {draft.confidence != null ? (
         <div style={{ marginTop: 18 }}>
-          <p className="meta">Confidence {draft.confidence}</p>
+          <p className="meta">
+            {t("Capture quality")} {draft.confidence}/100
+          </p>
           <div className={low ? "meter is-low" : "meter"}>
             <span style={{ width: `${draft.confidence}%` }} />
           </div>
           <p className="field-hint" style={{ marginTop: 8 }}>
-            Recapture threshold is {CONFIDENCE_THRESHOLD}. SAI has not confirmed this number yet.
+            {t("Below {n} the app asks for a retake. This scores how well the camera saw the attempt, not the athlete.", { n: CONFIDENCE_THRESHOLD })}
           </p>
         </div>
       ) : null}
+
       {draft.feedback ? (
         <p className="note" style={{ marginTop: 18 }}>
-          {rejecting ? "Assessor marked this attempt invalid." : draft.feedback}
+          {rejecting ? t("Assessor marked this attempt invalid.") : t(draft.feedback)}
         </p>
       ) : null}
-      {draft.invalidReason && !rejecting ? <p className="note">{draft.invalidReason}</p> : null}
-      {hasLocalVideo ? (
-        <p className="note" style={{ marginTop: 18 }}>
-          Local video ready ({Math.max(1, Math.round(localVideoBytes / 1024))} KB). Saving keeps the clip on this
-          phone only — it is not uploaded.
-        </p>
-      ) : draft.durationMs != null && draft.durationMs > 0 ? (
-        <p className="note" style={{ marginTop: 18 }}>
-          No local video clip was captured for this take (device or browser limit). The score can still be saved.
-        </p>
+      {draft.invalidReason && !rejecting && draft.invalidReason !== draft.feedback ? <p className="note">{t(draft.invalidReason)}</p> : null}
+
+      {events.length ? <Timeline events={events} /> : null}
+
+      {clipUrl ? (
+        <figure className="evidence">
+          <video src={clipUrl} controls playsInline preload="metadata" />
+          <figcaption className="field-hint">
+            {t("Attempt video")} · {formatBytes(clip?.size ?? 0)} · {clip?.type.includes("mp4") ? "MP4" : "WebM"}
+          </figcaption>
+        </figure>
       ) : null}
+
       {rejecting ? (
         <label className="field" style={{ maxWidth: 420 }}>
-          <span className="field-label">Foul</span>
+          <span className="field-label">{t("Foul")}</span>
           <select className="input" value={reason} onChange={(event) => setReason(event.target.value)}>
             {protocol.invalid.map((item) => (
               <option key={item} value={item}>
-                {item}
+                {t(item)}
               </option>
             ))}
           </select>
         </label>
       ) : null}
       <p className="field-hint" style={{ marginTop: 16 }}>
-        {manual
-          ? "Manual results are labelled Manual and carry no confidence score."
-          : draft.modelVersion === "pose-situp-1"
-            ? "Model pose-situp-1. A repetition counts only with clasped hands, elbows to the knees, and a return to the mat."
-            : draft.modelVersion === "pose-reach-1"
-              ? "Model pose-reach-1. The score is the furthest held reading on the floor tape."
-              : draft.modelVersion === "clock-1"
-                ? "Model clock-1. Times are stored to 0.01 s."
-                : `Model ${draft.modelVersion ?? "manual"}.`}
+        {manual ? t("Manual results are labelled Manual and carry no quality score.") : `${t("Model")} ${draft.modelVersion ?? "—"}.`}
+        {geo ? ` ${t("Location")} ${formatGeo(geo)}.` : ""}
       </p>
       {error ? <p className="error">{error}</p> : null}
       <div className="actions" style={{ marginTop: 22 }}>
         {recapture ? null : (
-          <button className="btn btn-primary" type="button" disabled={saving} onClick={commitDraft}>
-            {saving ? "Saving…" : rejecting ? "Save invalid attempt" : "Save attempt"}
+          <button className="btn btn-primary" type="button" onClick={commitDraft} disabled={saving}>
+            {saving ? t("Saving…") : rejecting ? t("Save invalid attempt") : t("Save attempt")}
           </button>
         )}
-        <button className="btn btn-ghost" type="button" disabled={saving} onClick={onRetake}>
-          Retake
+        <button className="btn btn-ghost" type="button" onClick={onRetake} disabled={saving}>
+          {t("Retake")}
         </button>
-        {!manual && onManualInstead ? (
-          <button className="btn btn-ghost" type="button" disabled={saving} onClick={onManualInstead}>
-            Enter manually
+        {onManualInstead ? (
+          <button className="btn btn-ghost" type="button" onClick={onManualInstead} disabled={saving}>
+            {t("Enter manually")}
           </button>
         ) : null}
         {!manual && !recapture && protocol.invalid.length > 0 ? (
-          <button
-            className="btn btn-ghost"
-            type="button"
-            disabled={saving}
-            onClick={() => setRejecting((value) => !value)}
-          >
-            {rejecting ? "Keep the measured result" : "Reject this attempt"}
+          <button className="btn btn-ghost" type="button" onClick={() => setRejecting((value) => !value)} disabled={saving}>
+            {rejecting ? t("Keep the measured result") : t("Reject this attempt")}
           </button>
         ) : null}
       </div>
@@ -870,35 +791,46 @@ function Review({
   );
 }
 
-function AttemptTable({
-  protocol,
-  attempts,
-  bestId,
-  mediaByAttempt,
-}: {
-  protocol: Protocol;
-  attempts: { id: string; index: number; value: number | null; confidence: number | null; validity: Draft["validity"]; method: Draft["method"]; invalidReason: string | null }[];
-  bestId: string | null;
-  mediaByAttempt: Record<string, string>;
-}) {
+function Timeline({ events }: { events: NonNullable<Draft["details"]>["events"] }) {
+  const t = useT();
+  const good = events.filter((event) => event.ok).length;
+  const bad = events.length - good;
+  return (
+    <div className="block">
+      <p className="section-label">
+        {t("What the camera saw")} · {good} ✓{bad ? ` · ${bad} ✗` : ""}
+      </p>
+      <ol className="timeline">
+        {events.slice(0, 80).map((event, index) => (
+          <li key={`${event.t}-${index}`} className={event.ok ? "is-ok" : "is-bad"}>
+            <span className="timeline-t">{(event.t / 1000).toFixed(2)} s</span>
+            <span>{t(event.label)}</span>
+            {event.value != null ? <span className="timeline-v">{event.value}</span> : null}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function AttemptTable({ protocol, attempts, bestId }: { protocol: Protocol; attempts: Attempt[]; bestId: string | null }) {
+  const t = useT();
   return (
     <div className="stack" style={{ marginTop: 8 }}>
       {attempts.map((attempt) => (
         <article key={attempt.id} className="attempt">
           <div className="attempt-top">
-            <strong>Attempt {attempt.index}</strong>
-            <span className={attempt.id === bestId ? "pill pill-good" : "pill"}>{attempt.id === bestId ? "Best" : statusLabel(attempt.validity)}</span>
+            <strong>{t("Attempt {n}", { n: attempt.index })}</strong>
+            <span className={attempt.id === bestId ? "pill pill-good" : attempt.validity === "valid" ? "pill" : "pill pill-bad"}>
+              {attempt.id === bestId ? t("Best") : t(statusLabel(attempt.validity))}
+            </span>
           </div>
-          <p className="attempt-value">
-            {attempt.value == null ? "—" : `${formatMeasurement(attempt.value, protocol)} ${protocol.unit}`}
-          </p>
+          <p className="attempt-value">{attempt.value == null ? "—" : formatResult(attempt.value, protocol, t)}</p>
           <p className="meta">
-            {statusLabel(attempt.validity)} · {attempt.method === "ai" ? "AI" : "Manual"}
-            {attempt.confidence != null ? ` · ${attempt.confidence}` : ""}
-            {attempt.invalidReason ? ` · ${attempt.invalidReason}` : ""}
-            {mediaByAttempt[attempt.id] ? " · local video" : ""}
+            {t(statusLabel(attempt.validity))} · {t(methodLabel(attempt.method))}
+            {attempt.details?.quality ? ` · ${t(`Quality: ${attempt.details.quality}`)}` : ""}
+            {attempt.invalidReason ? ` · ${t(attempt.invalidReason)}` : ""}
           </p>
-          {mediaByAttempt[attempt.id] ? <LocalVideoButton mediaId={mediaByAttempt[attempt.id]!} /> : null}
         </article>
       ))}
     </div>

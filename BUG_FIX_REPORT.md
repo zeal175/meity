@@ -1,5 +1,9 @@
 # Measurement Repair Report
 
+> **Historical.** This report describes the earlier manual-entry prototype (before November 2026).
+> The current state is in [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md) and
+> [TECHNICAL_DOCUMENTATION.md](./TECHNICAL_DOCUMENTATION.md).
+
 ## Findings and repairs
 
 | Finding | Repair |

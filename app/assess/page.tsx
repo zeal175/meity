@@ -5,10 +5,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect } from "react";
 import { Screen } from "@/components/Screen";
 import { PROTOCOLS, resolveVariant, scoringLabel } from "@/lib/domain";
-import { recordMode } from "@/lib/measure";
+import { useT } from "@/lib/i18n";
 import { canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
-import type { TestCode } from "@/lib/types";
+import { capturePlan } from "@/lib/tests/plans";
+import type { Protocol } from "@/lib/types";
 
 export default function TestCatalogPage() {
   return (
@@ -19,6 +20,7 @@ export default function TestCatalogPage() {
 }
 
 function CatalogBody() {
+  const t = useT();
   const search = useSearchParams();
   const athleteId = search.get("athleteId") ?? "";
   const router = useRouter();
@@ -27,31 +29,33 @@ function CatalogBody() {
   const allowed = athlete && db ? canCapture(consentFor(db, athlete.id)) : false;
 
   useEffect(() => {
-    document.title = "Choose a test · AthleteVision";
+    document.title = `${t("Choose a test")} · AthleteVision`;
     if (db && athlete && !allowed) {
       router.replace(`/athletes/detail?id=${encodeURIComponent(athlete.id)}`);
     }
-  }, [db, athlete, allowed, router]);
+  }, [db, athlete, allowed, router, t]);
+
+  const camera = PROTOCOLS.filter((item) => capturePlan(item.code));
+  const other = PROTOCOLS.filter((item) => !capturePlan(item.code));
 
   return (
     <Screen>
       {athlete && allowed ? (
         <>
           <p className="kicker">{athlete.name}</p>
-          <h1>Choose a test</h1>
+          <h1>{t("Choose a test")}</h1>
           <p className="lede">
-            Eight tests open the camera full screen. Height offers an experimental calibrated camera estimate or
-            manual entry; weight stays on the instrument. Sit-ups count a legal return to the mat in 45 seconds. Sit and
-            reach is read from the floor tape. Timed tests use the recording clock to 0.01 s. Jump and throw tests are
-            filmed, then the tape reading is entered.
+            {t(
+              "The SAI battery of ten tests. Camera tests run on the phone with no internet: counts, distances and times come from the video, with a quality score and a saved clip. Weight is read from the scale; the 800 m uses the app timer or GPS.",
+            )}
           </p>
           <section className="block">
-            <h2>Camera</h2>
-            <Catalog athleteId={athlete.id} codes={PROTOCOLS.filter((item) => recordMode(item.code) !== "none").map((item) => item.code)} />
+            <h2>{t("Camera")}</h2>
+            <Catalog athleteId={athlete.id} protocols={camera} />
           </section>
           <section className="block">
-            <h2>Instruments</h2>
-            <Catalog athleteId={athlete.id} codes={PROTOCOLS.filter((item) => recordMode(item.code) === "none").map((item) => item.code)} />
+            <h2>{t("Scale and timer")}</h2>
+            <Catalog athleteId={athlete.id} protocols={other} />
           </section>
         </>
       ) : null}
@@ -59,24 +63,23 @@ function CatalogBody() {
   );
 }
 
-function badge(code: TestCode): string {
-  if (code === "height") return "AI + manual";
-  const mode = recordMode(code);
-  if (mode === "reps") return "Counted live";
-  if (mode === "clock") return "Timed live";
-  if (mode === "reach") return "Tape in frame";
-  if (mode === "tape") return "Film, then tape";
-  return "Instrument";
+function badge(protocol: Protocol): string {
+  if (protocol.code === "sit-ups") return "Counted live";
+  if (protocol.code === "sprint-30" || protocol.code === "shuttle") return "Timed from video";
+  if (protocol.code === "endurance") return "Timer or GPS";
+  if (protocol.code === "weight") return "Scale";
+  return "Measured from video";
 }
 
-function Catalog({ athleteId, codes }: { athleteId: string; codes: string[] }) {
+function Catalog({ athleteId, protocols }: { athleteId: string; protocols: Protocol[] }) {
+  const t = useT();
   const { db } = useStore();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
   if (!athlete) return null;
 
   return (
     <div className="stack" style={{ marginTop: 8 }}>
-      {PROTOCOLS.filter((item) => codes.includes(item.code)).map((protocol) => {
+      {protocols.map((protocol) => {
         const variant = resolveVariant(protocol.code, athlete.dob, athlete.sex);
         return (
           <Link
@@ -85,16 +88,14 @@ function Catalog({ athleteId, codes }: { athleteId: string; codes: string[] }) {
             className="test-row"
           >
             <div>
-              <strong>{protocol.name}</strong>
+              <strong>{t(protocol.name)}</strong>
               <p className="meta">
-                {protocol.measures} · {scoringLabel(protocol)}
+                {t(protocol.measures)} · {t(scoringLabel(protocol))}
               </p>
             </div>
             <div className="test-side">
-              <span className={recordMode(protocol.code) === "none" ? "pill" : "pill pill-good"}>
-                {badge(protocol.code)}
-              </span>
-              <span className="meta">{variant.label}</span>
+              <span className={protocol.capture === "manual" ? "pill" : "pill pill-good"}>{t(badge(protocol))}</span>
+              <span className="meta">{t(variant.label)}</span>
             </div>
           </Link>
         );

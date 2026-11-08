@@ -1,36 +1,45 @@
-# Requirements Traceability
+# Requirements traceability
 
-## Source documents
+## Sources
 
-The repository contains no proposal, revised Technical Handbook, C01-C59 ruling workbook, or
-clarification email. Therefore, handbook-specific details and precedence rulings remain unverified.
-This matrix traces the supplied development brief against inspected source code and executed tests.
+The protocols come from the KHOJ Talent Hunt Technical Handbook (October 2026). The benchmarks
+come from the challenge concept note, "Digitization and AI Integration of SAI Battery Fitness
+Assessment" (v2.0, 07.04.2026).
 
-| Requirement area | Evidence in current code | Status |
+Where the two disagree, the handbook is followed:
+
+- Sit-ups are 45 s for every age.
+- The endurance run is 800 m for every age.
+- The medicine ball is 2 kg for male athletes and 1 kg for female athletes.
+- Weight is recorded to the nearest kilogram.
+
+## Status labels
+
+- **Implemented:** in the code and covered by `npm run check` or the build.
+- **Synthetic only:** the logic passes simulated sequences, but has no real-athlete validation yet.
+- **Not in this build:** needs systems outside this repository.
+
+| Requirement | Where | Status |
 |---|---|---|
-| Preserve Next.js/React/TypeScript project | Existing routes/components retained; root production build passes. | Implemented |
-| Height AI/manual selection | Height UI offers AI Measurement and Manual Entry. AI captures a live frame, uses MediaPipe landmarks plus silhouette segmentation, requires a known-height reference calibration, annotates the vertex/baseline, and saves through `saveAttempt`; manual input preserves numeric precision. | AI workflow connected; physical accuracy unvalidated |
-| Sit-up scoring | Assessment can process actual MediaPipe landmarks through a test-specific heuristic for one 45-second trial, or use assessor-entered manual fallback. The AI heuristic cannot verify every protocol requirement and has no real-video validation. | Experimental AI connected; not validated for official scoring |
-| Manual attempt validity | Review requires assessor confirmation of displayed protocol requirements before saving a valid result. | Implemented in UI |
-| No fabricated results in live assessments | Assessment route does not call `simulateAttempt`; unsupported AI tests produce no score; shuttle is blocked. | Implemented |
-| Label simulated demonstration data | Demo method and sample-only labels replace fake AI/confidence labels; old `prototype-rules-0` attempts are relabelled on hydration. | Implemented |
-| Ten test battery | Nine workflows accept manual measurements (sit-ups as fallback), sit-ups also have experimental AI, and shuttle is unavailable. No test has validated AI measurement. | Partially implemented |
-| Exact official age-group rules, attempts, equipment, and scoring | Official source files are absent; several supplied-brief details conflict with current configuration. | Blocked on source documents |
-| On-device video privacy | Camera preview is processed in-browser; no video recording/upload is implemented by this capture flow. | Partially implemented |
-| Offline MediaPipe/WASM/model inference | Height and pose assessment load WASM/model assets from external URLs; manual entry does not depend on them. | Not implemented |
-| Video capture, per-attempt authenticity declaration, file-count rules | The current assessment flow does not record video. | Not implemented |
-| Android/iOS deliverables and native wrapper | No native wrapper/device test configuration was found. | Not implemented |
-| Backend, authentication, synchronization, audit/retention controls | Local browser storage exists; no production backend or secure account layer was found. | Not implemented |
-| OpenAPI, architecture, and run documentation | This documentation describes the verified prototype; no API implementation or OpenAPI contract exists. | Partially implemented |
-| Privacy/consent | Local consent records and capture gating exist; guardian workflow and legal compliance were not verified. | Partially implemented |
-| Local result storage error handling | Store surfaces localStorage read/write/clear failures and blocks writes after failed hydration. | Implemented; no browser storage-failure integration test |
-| Accuracy validation on at least 50 Indian subjects | No footage or subject data available; no accuracy results generated. | Not implemented |
-
-## Required follow-up evidence
-
-Provide the official handbook, conflict workbook, clarification email, and any approved proposal
-to resolve protocol differences before changing test-specific rules. Real-world validation requires
-consented representative footage, documented ground truth, and a defined evaluation protocol.
-
-See [MEASUREMENT_DIAGNOSTIC_REPORT.md](./MEASUREMENT_DIAGNOSTIC_REPORT.md) for per-test source
-tracing, algorithms, root causes, corrections, and validation gaps.
+| All 10 tests digitised, in handbook order | `lib/domain.ts` `PROTOCOLS`, `lib/tests/`, `components/capture/` | Implemented |
+| Fully offline on basic Android phones | Local MediaPipe assets (`lib/vision/runtime.ts`, `scripts/sync-mediapipe.mjs`). Lite model live, Full only for still reads. CPU delegate on low-end phones. | Implemented. Airplane-mode run on a phone pending (see `docs/mobile-build.md`). |
+| Height within ±1 cm | `lib/tests/height.ts`: wall marks, person mask, median of about 20 frames, parallax correction | Synthetic only (±0.6 cm) |
+| Jumps within ±2 cm | `lib/tests/vjump.ts`, `lib/tests/bjump.ts` | Synthetic only. Vertical jump ±1.5 cm at 60 fps and ±2 cm at 30 fps. Broad jump ±2 cm from the mask. |
+| Sit-up accuracy ≥ 95% | `lib/tests/situps.ts`, with the handbook's three fouls and partner rejection | Synthetic only (exact in 10 scenarios) |
+| Shuttle touch detection ≥ 95% | `lib/tests/shuttle.ts`: hand-touch rule per turn, 4 splits, invalid on a missed touch | Synthetic only (3 of 3 touches, missed touch caught) |
+| Run timing within ±1 s | `lib/tests/sprint.ts` (±0.03 s synthetic). `EnduranceTimer.tsx` GPS with accuracy and speed filters, plus the lap timer. | Synthetic only, GPS untested in the field |
+| Best of N chosen automatically | `pickBest` in `lib/domain.ts`, `resultIndex` in `lib/norms.ts` | Implemented |
+| 500+ sessions on the device | IndexedDB record (`lib/db-store.ts`, `lib/store.tsx`), clips in a separate IndexedDB store | Implemented |
+| Hindi and English | `lib/i18n/` with about 750 strings, run-time templates, coverage check `scripts/check-i18n.ts` | Implemented |
+| Offline PDF report card with percentiles | `app/athletes/card/`, `lib/norms.ts`, native print (`StationPlugin`) | Implemented. Percentiles are local because the handbook has no norms. |
+| BMI category | `lib/bmi.ts`: Indian adult cut-offs, WHO 2007 BMI-for-age by LMS; WHO table in `lib/who-bmi.ts` | Implemented for ages 5–19 and adults; checked against WHO's published SD lines. |
+| Parental height, measured or self-reported | Athlete profile fields; mid-parental height on the card, labelled indicative | Implemented |
+| Uploaded video analysis | `CaptureScreen` file source, with the same analyzers and calibration | Implemented |
+| 720p MP4 evidence per attempt | `lib/media.ts` `startClip` (MP4/H.264 first, WebM fallback), spoken announcement, key frame stills | Implemented. MP4 depends on the phone's WebView. |
+| Geo-tag and timestamp per attempt | `lib/geo.ts`, attempt `geo`, shown on the reports and card | Implemented |
+| Consent, guardian for minors, audit trail | `lib/actions.ts`, athlete page consent panel, Privacy screen | Implemented |
+| No data leaves the phone | No upload code. CSP `connect-src 'self'` also blocks MediaPipe's built-in telemetry. | Implemented |
+| Android APK | `android/` with the `Station` plugin and permissions | Implemented |
+| iOS build | `ios/` with the plugin in `SceneDelegate.swift` | Written, not compiled (no Mac) |
+| APAAR, Aadhaar or NSRS login, backend sync, district dashboards | None | Not in this build |
+| Accuracy validation on real athletes | None yet | Not in this build. Needs consented recordings with hand-measured ground truth. |
