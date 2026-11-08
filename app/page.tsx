@@ -96,7 +96,6 @@ export default function SignInPage() {
               onClick={() => setRole("coach")}
               aria-pressed={role === "coach"}
             >
-              <Logo size={22} />
               <strong>{t("Coach or PE teacher")}</strong>
               <span>{t("Assess a class, accept a result, or enter one by hand.")}</span>
             </button>
@@ -106,7 +105,6 @@ export default function SignInPage() {
               onClick={() => setRole("athlete")}
               aria-pressed={role === "athlete"}
             >
-              <Logo size={22} />
               <strong>{t("Athlete")}</strong>
               <span>{t("Record your own tests and read the history on this device.")}</span>
             </button>

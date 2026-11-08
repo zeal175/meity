@@ -30,6 +30,8 @@ const SKIP_FILES = new Set([
   "lib/pose.ts",
   "lib/heightEstimation.ts",
   "lib/situps.ts",
+  "lib/navMotion.ts",
+  "lib/haptics.ts",
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",

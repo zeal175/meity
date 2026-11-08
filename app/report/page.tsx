@@ -86,9 +86,9 @@ function Report({ assessmentId }: { assessmentId: string }) {
   return (
     <article className="report">
       <div className="report-head">
-        <div>
+        <div className="report-intro">
           <div className="brand card-brand">
-            <Logo />
+            <Logo size={32} />
             AthleteVision
           </div>
           <p className="kicker">{t("Assessment report")}</p>
@@ -97,20 +97,22 @@ function Report({ assessmentId }: { assessmentId: string }) {
             {t(protocol.name)} · {t(assessment.variantLabel)}
           </p>
         </div>
-        <div className="actions no-print">
-          <button
-            className="btn btn-ghost"
-            type="button"
-            onClick={() => void printDocument(`AthleteVision ${athlete.externalId} ${protocol.name}`)}
-          >
-            {t("Print or save PDF")}
-          </button>
-          <Link className="btn btn-ghost" href={`/athletes/card?id=${encodeURIComponent(athlete.id)}`}>
-            {t("Report card")}
-          </Link>
+        <div className="actions report-actions no-print">
+          <div className="report-actions-row">
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => void printDocument(`AthleteVision ${athlete.externalId} ${protocol.name}`)}
+            >
+              {t("Print or save PDF")}
+            </button>
+            <Link className="btn btn-ghost" href={`/athletes/card?id=${encodeURIComponent(athlete.id)}`}>
+              {t("Report card")}
+            </Link>
+          </div>
           {allowed ? (
             <Link
-              className="btn btn-ghost"
+              className="btn btn-aura"
               href={`/assess/session?athleteId=${encodeURIComponent(athlete.id)}&testCode=${encodeURIComponent(protocol.code)}`}
             >
               {t("Test again")}

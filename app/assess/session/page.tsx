@@ -8,6 +8,7 @@ import { SetupDiagram } from "@/components/capture/Diagrams";
 import { LocalVideoButton } from "@/components/LocalVideo";
 import { Recorder } from "@/components/Recorder";
 import { Screen, Spinner } from "@/components/Screen";
+import { useToast } from "@/components/Toast";
 import { saveAttempt } from "@/lib/actions";
 import {
   allowsManualEntry,
@@ -103,6 +104,7 @@ function AssessmentBody() {
 
 function Session({ athleteId, protocol }: { athleteId: string; protocol: Protocol }) {
   const router = useRouter();
+  const toast = useToast();
   const { db, commit } = useStore();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
   const plan = useMemo(() => capturePlan(protocol.code), [protocol.code]);
@@ -319,11 +321,13 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       setManualValue("");
       setStep("brief");
       setError("");
-      setNotice(
-        media.length
+      {
+        const saved = media.length
           ? "Attempt and media saved on this phone. Nothing was uploaded."
-          : "Attempt saved on this device.",
-      );
+          : "Attempt saved on this device.";
+        setNotice(saved);
+        toast.show(saved);
+      }
     } catch (saveError) {
       setError(
         saveError instanceof Error

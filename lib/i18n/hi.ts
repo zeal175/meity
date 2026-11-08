@@ -187,6 +187,8 @@ export const HI: Record<string, string> = {
   "Removes the session, profiles, consent, results and saved videos from this phone.":
     "इस फ़ोन से सत्र, प्रोफ़ाइल, सहमति, परिणाम और सहेजे गए वीडियो हटा देता है।",
   "Confirm clear": "साफ़ करने की पुष्टि करें",
+  "Device cleared.": "डिवाइस साफ़ हो गया।",
+  "Athlete saved on this device.": "खिलाड़ी इस डिवाइस पर सहेजा गया।",
   "Signed in": "साइन इन किया",
   "Signed out": "साइन आउट किया",
   Created: "बनाया",
@@ -906,6 +908,13 @@ export const HI: Record<string, string> = {
   "Sunlight mode": "धूप मोड",
   "Aura mode": "आभा मोड",
   "Charcoal mode": "चारकोल मोड",
+  "Dark mode": "डार्क मोड",
+  "Light mode": "लाइट मोड",
+  "Charcoal": "चारकोल",
+  "Aura": "आभा",
+  "Color palette": "रंग पैलेट",
+  "Charcoal keeps the orange accent. Aura uses the lime–lavender brand look. On phone installs, the home-screen icon follows this choice. Dark and light stay on the sun/moon control.":
+    "चारकोल नारंगी उच्चारण रखता है। आभा चूना–लैवेंडर ब्रांड लुक इस्तेमाल करता है। फ़ोन इंस्टॉल पर होम-स्क्रीन आइकन इसी विकल्प के साथ बदलता है। डार्क और लाइट सूरज/चाँद नियंत्रण पर रहते हैं।",
 
   // ---------- Assessment report ----------
   Report: "रिपोर्ट",

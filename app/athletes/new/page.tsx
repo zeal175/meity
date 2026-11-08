@@ -3,8 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Screen } from "@/components/Screen";
+import { useToast } from "@/components/Toast";
 import { createAthlete } from "@/lib/actions";
 import { useT } from "@/lib/i18n";
+import { markNavDirection } from "@/lib/navMotion";
 import { useStore } from "@/lib/store";
 import type { HeightSource, Sex } from "@/lib/types";
 
@@ -18,6 +20,7 @@ function parseHeight(raw: string): number | null {
 export default function NewAthletePage() {
   const { db, commit } = useStore();
   const router = useRouter();
+  const toast = useToast();
   const t = useT();
   const [name, setName] = useState("");
   const [dob, setDob] = useState("");
@@ -42,9 +45,11 @@ export default function NewAthletePage() {
 
   useEffect(() => {
     if (createdId && db?.athletes.some((athlete) => athlete.id === createdId)) {
+      toast.show(t("Athlete saved on this device."));
+      markNavDirection("push");
       router.push(`/athletes/detail?id=${encodeURIComponent(createdId)}`);
     }
-  }, [createdId, db, router]);
+  }, [createdId, db, router, t, toast]);
 
   function save(event: React.FormEvent) {
     event.preventDefault();

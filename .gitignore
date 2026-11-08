@@ -1,5 +1,9 @@
 .vibe-wise/
 .sensible-vibes/
+.wt-yaseen-ui/
+.tmp-venv/
+.gradle-local/
+.DS_Store
 
 .env
 .env.*

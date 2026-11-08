@@ -1,31 +1,99 @@
-export function Logo({ size = 28 }: { size?: number }) {
+"use client";
+
+import { useEffect, useState } from "react";
+import bootAura from "@/assets/brand/boot-aura.png";
+import bootCharcoal from "@/assets/brand/boot-charcoal.png";
+import markAura from "@/assets/brand/mark-aura.png";
+import markCharcoal from "@/assets/brand/mark-charcoal.png";
+import { readPalette, type PaletteId } from "@/lib/theme";
+
+type ImgSrc = string | { src: string };
+
+function srcOf(asset: ImgSrc): string {
+  return typeof asset === "string" ? asset : asset.src;
+}
+
+function markSrc(palette: PaletteId): string {
+  return srcOf(palette === "aura" ? markAura : markCharcoal);
+}
+
+function bootSrc(palette: PaletteId): string {
+  return srcOf(palette === "aura" ? bootAura : bootCharcoal);
+}
+
+/** Tracks html[data-palette] so logos update on Privacy → Color palette. */
+function useBrandPalette(): PaletteId {
+  const [palette, setPalette] = useState<PaletteId>(() =>
+    typeof document !== "undefined" ? readPalette() : "charcoal",
+  );
+
+  useEffect(() => {
+    const sync = () => setPalette(readPalette());
+    sync();
+    window.addEventListener("athletevision:palette", sync);
+    const obs = new MutationObserver(sync);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-palette"] });
+    return () => {
+      window.removeEventListener("athletevision:palette", sync);
+      obs.disconnect();
+    };
+  }, []);
+
+  return palette;
+}
+
+function BrandImg({
+  src,
+  size,
+  className = "",
+}: {
+  src: string;
+  size: number;
+  className?: string;
+}) {
+  const radius = Math.max(6, Math.round(size * 0.28));
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <rect x="1.5" y="1.5" width="29" height="29" rx="8" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="16" cy="12" r="2.5" stroke="currentColor" strokeWidth="1.5" />
-      <path
-        d="M9 24.5c1.1-3.6 3.2-5.5 7-5.5s5.9 1.9 7 5.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
+    <img
+      className={`brand-mark ${className}`.trim()}
+      src={src}
+      alt=""
+      width={size}
+      height={size}
+      decoding="async"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius,
+        objectFit: "cover",
+        display: "block",
+        flex: "none",
+      }}
+    />
   );
 }
 
+/** Brand mark — Charcoal or Aura art, follows the settings palette. */
+export function Logo({ size = 28 }: { size?: number }) {
+  const palette = useBrandPalette();
+  return <BrandImg key={palette} src={markSrc(palette)} size={size} />;
+}
+
+/** Larger empty-state mark — same palette-aware brand art. */
 export function EmptyMark() {
-  return (
-    <svg width="96" height="96" viewBox="0 0 96 96" fill="none" aria-hidden="true">
-      <rect x="6" y="6" width="84" height="84" rx="16" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="48" cy="36" r="8" stroke="currentColor" strokeWidth="1.5" />
-      <path
-        d="M26 74c3.2-13 10-20 22-20s18.8 7 22 20"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+  const palette = useBrandPalette();
+  return <BrandImg key={palette} className="brand-mark-empty" src={markSrc(palette)} size={88} />;
+}
+
+/** Boot / loader icon URL for the active palette (non-reactive helper). */
+export function bootIconSrc(palette?: PaletteId): string {
+  const id = palette ?? (typeof document !== "undefined" ? readPalette() : "charcoal");
+  return bootSrc(id);
+}
+
+/** Live boot icon that follows the palette. */
+export function BootLogo({ size = 88 }: { size?: number }) {
+  const palette = useBrandPalette();
+  return <BrandImg key={palette} src={bootSrc(palette)} size={size} />;
 }
 
 export function IconBack() {
@@ -39,10 +107,14 @@ export function IconBack() {
 export function IconAthletes() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="9" cy="8" r="2.25" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M4.8 18.2c.55-2.35 2.1-3.5 4.2-3.5s3.65 1.15 4.2 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="16.5" cy="8.5" r="1.7" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M15.8 14.7c1.45.25 2.55 1.15 3.15 2.9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="9" cy="8" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="16.5" cy="9.5" r="2" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M4.5 18.5c.8-3.2 2.6-4.8 4.5-4.8s3.7 1.6 4.5 4.8M13.2 18.5c.5-2.2 1.7-3.4 3.3-3.4 1.1 0 2 .6 2.6 1.8"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -50,7 +122,7 @@ export function IconAthletes() {
 export function IconQueue() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M5 7.5h14M5 12h14M5 16.5h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M5 7.5h14M5 12h14M5 16.5h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -58,38 +130,47 @@ export function IconQueue() {
 export function IconShield() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 3.5l7 2.4v6.1c0 4.1-2.7 6.6-7 8.1-4.3-1.5-7-4-7-8.1V5.9l7-2.4z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-export function IconSun() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.6" />
       <path
-        d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"
+        d="M12 3.5l7 2.5v5.2c0 4.2-2.7 7.4-7 9.3-4.3-1.9-7-5.1-7-9.3V6L12 3.5z"
         stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-/** Soft gradient orb for Aura theme control. */
-export function IconAura() {
+export function IconPlus() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 6.5v11M6.5 12h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function IconChevron() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="av-aura" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#e8f07a" />
-          <stop offset="0.55" stopColor="#b8c4ff" />
-          <stop offset="1" stopColor="#c9b8ff" />
-        </linearGradient>
-      </defs>
-      <circle cx="12" cy="12" r="7.25" fill="url(#av-aura)" opacity="0.95" />
-      <circle cx="12" cy="12" r="7.25" stroke="currentColor" strokeWidth="1.2" opacity="0.35" />
+      <path d="M9.5 6.5L15 12l-5.5 5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function IconClock() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M12 8.5V12l2.5 2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function IconHelp() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M9.8 9.6a2.4 2.4 0 014.3 1.3c0 1.4-1.4 1.9-2.1 2.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="12" cy="16.5" r="0.9" fill="currentColor" />
     </svg>
   );
 }
@@ -98,27 +179,39 @@ export function IconMoon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
-        d="M16.5 3.8A8.5 8.5 0 1 0 20.2 14.4 7 7 0 0 1 16.5 3.8z"
+        d="M16.5 13.2A6.5 6.5 0 0110 5.4a6.8 6.8 0 108.1 9.6 6.4 6.4 0 01-1.6-1.8z"
         stroke="currentColor"
-        strokeWidth="1.6"
+        strokeWidth="1.5"
         strokeLinejoin="round"
       />
     </svg>
   );
 }
 
-export function IconChevron() {
+export function IconSun() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M9.5 6.5L15 12l-5.5 5.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="12" cy="12" r="3.5" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M12 4.5v1.5M12 18v1.5M4.5 12H6M18 12h1.5M6.8 6.8l1.1 1.1M16.1 16.1l1.1 1.1M17.2 6.8l-1.1 1.1M7.9 16.1l-1.1 1.1"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
 
-export function IconPlus() {
+export function IconAura() {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 4.5c2.2 2.4 3.5 4.8 3.5 7.2a3.5 3.5 0 11-7 0c0-2.4 1.3-4.8 3.5-7.2z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path d="M8.5 18.5h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -127,25 +220,6 @@ export function IconPlay() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path d="M8 6.5v11l9-5.5-9-5.5z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-export function IconClock() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="7.25" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M12 8.5V12l2.5 1.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-export function IconHelp() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="7.25" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M9.8 9.4a2.3 2.3 0 1 1 3.5 2c-.7.45-1.3 1-1.3 1.9V14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="12" cy="16.6" r="0.9" fill="currentColor" />
     </svg>
   );
 }

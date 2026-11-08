@@ -1,8 +1,14 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { hapticLight, hapticMedium } from "@/lib/haptics";
+import { markNavDirection, prefersReducedMotion } from "@/lib/navMotion";
 
-const SELECTOR = "button, a.tab, a.icon-btn, a.btn, a.person, a.test-row, label.check";
+const SELECTOR =
+  "button, a.tab, a.icon-btn, a.btn, a.person, a.test-row, a.hero-tile, a.quick-tile, a.menu-row, label.check, .cam-shutter";
+
+const LIST_PUSH = "a.person, a.test-row, a.hero-tile, a.menu-row";
 
 function controlFrom(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element)) return null;
@@ -13,16 +19,17 @@ function controlFrom(target: EventTarget | null): HTMLElement | null {
   return node;
 }
 
-function buzz(primary: boolean) {
-  if (typeof navigator.vibrate === "function") {
-    const played = navigator.vibrate(primary ? 16 : 8);
-    if (played) return;
-  }
-  const toggle = document.getElementById("haptic-switch");
-  if (toggle instanceof HTMLInputElement) toggle.click();
+function isPrimary(node: HTMLElement): boolean {
+  return (
+    node.classList.contains("btn-primary") ||
+    node.classList.contains("cam-shutter") ||
+    node.classList.contains("hero-tile")
+  );
 }
 
 export function Press() {
+  const router = useRouter();
+
   useEffect(() => {
     let current: HTMLElement | null = null;
     let originX = 0;
@@ -34,7 +41,8 @@ export function Press() {
       current = node;
       originX = event.clientX;
       originY = event.clientY;
-      buzz(node.classList.contains("btn-primary"));
+      if (isPrimary(node)) hapticMedium();
+      else hapticLight();
       node.classList.add("is-pressed");
     }
 
@@ -50,27 +58,39 @@ export function Press() {
       current = null;
     }
 
-    const toggle = document.createElement("input");
-    toggle.id = "haptic-switch";
-    toggle.type = "checkbox";
-    toggle.setAttribute("switch", "");
-    toggle.setAttribute("aria-hidden", "true");
-    toggle.tabIndex = -1;
-    toggle.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;opacity:0;pointer-events:none;";
-    document.body.appendChild(toggle);
+    /** Brief highlight then push — UITableView-style list acceptance. */
+    function listClick(event: MouseEvent) {
+      if (event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest(LIST_PUSH);
+      if (!(link instanceof HTMLAnchorElement)) return;
+      const href = link.getAttribute("href");
+      if (!href || href.startsWith("#") || href.startsWith("mailto:")) return;
+      if (link.target === "_blank") return;
+      event.preventDefault();
+      link.classList.add("is-pressed", "is-row-flash");
+      markNavDirection("push");
+      const delay = prefersReducedMotion() ? 0 : 55;
+      window.setTimeout(() => {
+        link.classList.remove("is-pressed", "is-row-flash");
+        router.push(href);
+      }, delay);
+    }
 
     document.addEventListener("pointerdown", pressDown, { capture: true, passive: true });
     document.addEventListener("pointermove", pressMove);
     document.addEventListener("pointerup", pressUp);
     document.addEventListener("pointercancel", pressUp);
+    document.addEventListener("click", listClick, true);
     return () => {
       document.removeEventListener("pointerdown", pressDown, { capture: true });
       document.removeEventListener("pointermove", pressMove);
       document.removeEventListener("pointerup", pressUp);
       document.removeEventListener("pointercancel", pressUp);
-      toggle.remove();
+      document.removeEventListener("click", listClick, true);
     };
-  }, []);
+  }, [router]);
 
   return null;
 }

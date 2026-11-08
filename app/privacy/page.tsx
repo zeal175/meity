@@ -5,12 +5,21 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { IconChevron, IconClock, IconHelp, IconShield } from "@/components/Icons";
 import { LanguageSwitch, Screen, ThemeSwitch } from "@/components/Screen";
+import { Sheet } from "@/components/Sheet";
+import { useToast } from "@/components/Toast";
 import { VideoStorage } from "@/components/VideoStorage";
 import { signOut } from "@/lib/actions";
 import { formatWhen } from "@/lib/domain";
 import { localeOf, useI18n } from "@/lib/i18n";
 import { clearClips } from "@/lib/media";
 import { useStore } from "@/lib/store";
+import {
+  applyPalette,
+  migrateLegacyTheme,
+  paletteLabel,
+  readPalette,
+  type PaletteId,
+} from "@/lib/theme";
 
 const AUDIT_ACTION: Record<string, string> = {
   "sign-in": "Signed in",
@@ -34,12 +43,19 @@ const AUDIT_ENTITY: Record<string, string> = {
 export default function PrivacyPage() {
   const { db, reset, commit } = useStore();
   const router = useRouter();
+  const toast = useToast();
   const [confirming, setConfirming] = useState(false);
+  const [palette, setPalette] = useState<PaletteId>("charcoal");
   const { t, lang } = useI18n();
 
   useEffect(() => {
     document.title = `${t("Privacy")} · AthleteVision`;
   }, [t]);
+
+  useEffect(() => {
+    migrateLegacyTheme();
+    setPalette(readPalette());
+  }, []);
 
   return (
     <Screen>
@@ -82,6 +98,28 @@ export default function PrivacyPage() {
           </section>
 
           <div className="hub-body">
+            <section className="block" id="appearance">
+              <h2>{t("Color palette")}</h2>
+              <p className="note" style={{ marginTop: 8 }}>
+                {t("Charcoal keeps the orange accent. Aura uses the lime–lavender brand look. On phone installs, the home-screen icon follows this choice. Dark and light stay on the sun/moon control.")}
+              </p>
+              <div className="segment" role="group" aria-label={t("Color palette")} style={{ marginTop: 14 }}>
+                {(["charcoal", "aura"] as PaletteId[]).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={palette === id ? "is-on" : undefined}
+                    onClick={() => {
+                      applyPalette(id);
+                      setPalette(id);
+                    }}
+                  >
+                    {t(paletteLabel(id))}
+                  </button>
+                ))}
+              </div>
+            </section>
+
             <div className="facts block">
               <p>
                 <span>{t("Saved files")}</span>
@@ -196,30 +234,28 @@ export default function PrivacyPage() {
               )}
             </section>
 
-            {confirming ? (
-              <section className="block no-print">
-                <h2>{t("Clear this device")}</h2>
-                <p className="note" style={{ marginTop: 12 }}>
-                  {t("Removes the session, profiles, consent, results and saved videos from this phone.")}
-                </p>
-                <div className="actions" style={{ marginTop: 16 }}>
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={() => {
-                      void clearClips().catch(() => undefined);
-                      reset();
-                      router.replace("/");
-                    }}
-                  >
-                    {t("Confirm clear")}
-                  </button>
-                  <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>
-                    {t("Cancel")}
-                  </button>
-                </div>
-              </section>
-            ) : null}
+            <Sheet open={confirming} onClose={() => setConfirming(false)} title={t("Clear this device")}>
+              <p className="note">
+                {t("Removes the session, profiles, consent, results and saved videos from this phone.")}
+              </p>
+              <div className="actions">
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  onClick={() => {
+                    void clearClips().catch(() => undefined);
+                    toast.show(t("Device cleared."), { successHaptic: true });
+                    reset();
+                    router.replace("/");
+                  }}
+                >
+                  {t("Confirm clear")}
+                </button>
+                <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>
+                  {t("Cancel")}
+                </button>
+              </div>
+            </Sheet>
           </div>
         </>
       ) : null}

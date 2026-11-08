@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   EmptyMark,
+  IconAthletes,
   IconChevron,
   IconClock,
   IconPlus,
   IconQueue,
   IconShield,
-  Logo,
 } from "@/components/Icons";
 import { LanguageSwitch, Screen, ThemeSwitch } from "@/components/Screen";
 import { loadSample } from "@/lib/sample";
@@ -102,7 +102,7 @@ function AthleteList({ coach, onSample }: { coach: boolean; onSample: () => void
           </Link>
           <button className="hero-tile" type="button" onClick={onSample} disabled={sampleLoaded}>
             <span className="hero-tile-icon">
-              <Logo size={22} />
+              <IconAthletes />
             </span>
             <strong>{sampleLoaded ? t("Demo loaded") : t("Load demo class")}</strong>
           </button>
