@@ -20,14 +20,23 @@ export function Phone({ children, footer }: { children: React.ReactNode; footer?
   );
 }
 
-export function Loading() {
+export function Loading({ label = "AthleteVision" }: { label?: string } = {}) {
+  const title = label || "AthleteVision";
   return (
     <Phone>
-      <main className="screen">
-        <p className="kicker">AthleteVision</p>
+      <main className="screen screen-loading">
+        <div className="boot-loader" role="status" aria-live="polite" aria-busy="true">
+          <span className="boot-spinner" aria-hidden="true" />
+          <p className="boot-label">{title}</p>
+        </div>
       </main>
     </Phone>
   );
+}
+
+/** Inline busy state for buttons and compact panels. */
+export function Spinner({ className = "" }: { className?: string }) {
+  return <span className={`boot-spinner boot-spinner-inline ${className}`.trim()} aria-hidden="true" />;
 }
 
 function normalizePath(path: string): string {
@@ -82,6 +91,8 @@ function Shell({
   const hub = !back && (base === "/athletes" || base === "/queue" || base === "/privacy");
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
   const homeLabel = session.role === "coach" ? t("Athletes") : t("Profile");
+  // Remount page body on route change so enter motion runs once per screen.
+  const pageKey = `${base}?${search.toString()}`;
 
   return (
     <Phone
@@ -124,7 +135,11 @@ function Shell({
           </div>
         </header>
       )}
-      <main className={hub ? "screen screen-hub" : "screen"}>{children}</main>
+      <main className={hub ? "screen screen-hub" : "screen"}>
+        <div className="page-enter" key={pageKey}>
+          {children}
+        </div>
+      </main>
     </Phone>
   );
 }

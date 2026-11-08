@@ -7,7 +7,7 @@ import { CaptureScreen, type CaptureResult } from "@/components/capture/CaptureS
 import { SetupDiagram } from "@/components/capture/Diagrams";
 import { LocalVideoButton } from "@/components/LocalVideo";
 import { Recorder } from "@/components/Recorder";
-import { Screen } from "@/components/Screen";
+import { Screen, Spinner } from "@/components/Screen";
 import { saveAttempt } from "@/lib/actions";
 import {
   allowsManualEntry,
@@ -734,8 +734,20 @@ function Review({
       ) : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
       <div className="actions" style={{ marginTop: 24 }}>
-        <button className="btn btn-primary" type="button" disabled={saving || recapture} onClick={commitDraft}>
-          {saving ? "Saving…" : "Save attempt"}
+        <button
+          className={saving ? "btn btn-primary is-busy" : "btn btn-primary"}
+          type="button"
+          disabled={saving || recapture}
+          onClick={commitDraft}
+        >
+          {saving ? (
+            <>
+              <Spinner />
+              Saving…
+            </>
+          ) : (
+            "Save attempt"
+          )}
         </button>
         <button className="btn btn-ghost" type="button" disabled={saving} onClick={onRetake}>
           Retake
