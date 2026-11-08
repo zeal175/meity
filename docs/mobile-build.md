@@ -1,89 +1,161 @@
-# AthleteVision mobile builds (Capacitor)
+# AthleteVision mobile builds (Capacitor 8)
 
-Static Next.js export (`out/`) is wrapped by Capacitor for Android and iOS. There is no remote `server.url`; the WebView loads bundled assets. MediaPipe WASM and pose models ship under `public/mediapipe/` for offline pose.
+The static Next.js export in `out/` is bundled into the Android and iOS shells. There is no remote
+`server.url`: the WebView loads the bundled files from `https://localhost` on Android. The
+MediaPipe WASM runtime and both pose models ship in `public/mediapipe/`:
+
+| File | Size |
+|---|---|
+| `vision_wasm_internal.wasm` | 14.6 MB |
+| `pose_landmarker_lite.task` | 5.8 MB |
+| `pose_landmarker_full.task` | 9.4 MB |
+
+The app works in airplane mode.
 
 ## Prerequisites
 
-- Node 20+
-- JDK 21+ (Capacitor Android library compiles with `--release 21`; JDK 17 is not enough for `assembleRelease`)
-- Android SDK (API 36) with `ANDROID_HOME` / `sdk.dir`
-- Xcode 15+ on macOS for iOS Archive / TestFlight
-- CocoaPods if your Xcode project uses Pods (Capacitor SPM may not need them)
+- Node 20 or later.
+- JDK 21. Capacitor 8's Android library compiles with `--release 21`. On Windows, Android
+  Studio's bundled JBR works: `C:\Program Files\Android\Android Studio\jbr`.
+- Android SDK platform 36. Point `android/local.properties` at it, for example
+  `sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk`.
+- For iOS: Xcode 15 or later on macOS.
 
 ## Web export
 
 ```bash
-npm install
+npm ci               # postinstall copies the MediaPipe WASM into public/mediapipe
 npm run check
-npm run build:web   # writes out/
+npm run build:web    # writes out/
 ```
 
-Routes use query params so export works:
-
-| Path | Query |
-|---|---|
-| `/athletes/detail/` | `?id=` |
-| `/assess/` | `?athleteId=` |
-| `/assess/session/` | `?athleteId=&testCode=` |
-| `/report/` | `?id=` |
-
-## Capacitor sync
+## Sync and build Android
 
 ```bash
-npm run mobile:sync   # build:web + npx cap sync
-# or
-npx cap sync
+npx cap sync android
+cd android
+./gradlew assembleDebug      # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease    # app/build/outputs/apk/release/app-release.apk
 ```
 
-Config: `capacitor.config.ts` — `webDir: "out"`, `androidScheme` / `iosScheme: "https"`, no live reload URL.
+On Windows PowerShell, set the JDK before running Gradle:
 
-## Android release APK
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+cd android
+.\gradlew.bat assembleRelease
+```
 
-1. Copy `android/keystore/keystore.properties.example` to `android/keystore/keystore.properties`.
-2. Create or place a JKS at the `storeFile` path (hackathon demo key: generate with `keytool` as in the example passwords).
-3. Point `android/local.properties` at your SDK:
+The first build downloads Gradle 8.14.3 (about 225 MB), which services.gradle.org serves from
+GitHub. It also installs Android SDK Platform 36 and Build-Tools 35 if they are missing. If the
+wrapper times out after 10 s on a slow link, download `gradle-8.14.3-all.zip` yourself and check it
+against the `.sha256` file published next to it. Put it in the folder the failed run created under
+`~/.gradle/wrapper/dists/gradle-8.14.3-all/`, then run Gradle again.
 
-   ```
-   sdk.dir=/path/to/Android/sdk
-   ```
+On Windows, `cap sync` rewrites `android/app/capacitor.build.gradle` and
+`android/capacitor.settings.gradle` with CRLF line endings only. `git checkout --` on both restores
+them.
 
-4. Build:
+### Release signing
 
-   ```bash
-   export JAVA_HOME=…   # JDK 21+
-   export ANDROID_HOME=…
-   cd android && ./gradlew assembleRelease
-   ```
+`android/app/build.gradle` signs the release build when `android/keystore/keystore.properties`
+exists. Create that file by copying `keystore.properties.example`. The file itself is gitignored.
 
-5. Artifact: `android/app/build/outputs/apk/release/app-release.apk`
+> **Flag:** the release keystore `android/keystore/athletevision-release.jks` **is committed** to
+> the repository, deliberately (`.gitignore` un-ignores it). Its passwords are the ones in the
+> example file. That is acceptable for hackathon rebuilds, but anyone with the repository can sign
+> as this app. Generate a new key and keep it out of git before any Play Store listing.
 
-Camera permission is declared in `AndroidManifest.xml` (`CAMERA`, hardware `required=false`). `getUserMedia` still runs in the WebView; no Capacitor Camera plugin.
+Without `keystore.properties`, Gradle produces `app-release-unsigned.apk`.
 
-### Demo keystore note
+## What the Android shell adds
 
-`keystore.properties` and `*.jks` are gitignored. For a shared hackathon build, generate a local keystore once and keep passwords out of the remote. Rotate before any store listing.
+- **`StationPlugin.java`.** The app's own Capacitor plugin, registered in `MainActivity` before
+  `super.onCreate`. It has two methods:
+  - `print({ name })` opens the system print sheet through `WebView.createPrintDocumentAdapter`
+    at A4. "Save as PDF" in that sheet gives a vector PDF of the report card, laid out by the
+    print CSS, with Hindi shaped correctly.
+  - `keepAwake({ on })` sets `FLAG_KEEP_SCREEN_ON` during captures and the timed run, because
+    older WebViews have no Wake Lock API.
+- **`StationChromeClient.java`.** Installed by `MainActivity`, it hands the WebView's camera,
+  microphone and location prompts to Capacitor one at a time. Capacitor keeps a single listener for
+  them, so overlapping prompts used to close the app on the first camera open ("Either grant() or
+  deny() has been already called").
+- **Permissions in `AndroidManifest.xml`:**
+  - `CAMERA`
+  - `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS`, for the spoken announcement on saved clips
+  - `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION`, for the attempt geo-tag and the GPS run
+  - `VIBRATE`
 
-## iOS Archive / TestFlight
+  Every hardware feature is `required="false"`. Capacitor's WebChromeClient asks for the runtime
+  permission the first time the page uses the camera, microphone or location.
 
-1. Sync web assets: `npx cap sync ios`
-2. Open the project: `npx cap open ios` (or open `ios/App/App.xcodeproj`)
-3. In Xcode → **Signing & Capabilities**, select your Team and ensure bundle id `com.athletevision.app` is unique to your account if needed.
-4. Select a physical device or **Any iOS Device (arm64)**.
-5. **Product → Archive**, then **Distribute App** → App Store Connect / TestFlight or Ad Hoc.
-6. Confirm `NSCameraUsageDescription` is present in `ios/App/App/Info.plist` (camera prompt for assessments).
+## iOS
 
-## Smoke checklist
+1. `npx cap sync ios`, then open `ios/App/App.xcodeproj`.
+2. Under Signing & Capabilities, choose your team. The bundle id is `com.athletevision.app`.
+3. Product → Archive → Distribute (TestFlight or Ad Hoc).
 
-1. Fresh install → role/session → create athlete → grant consent
-2. Open assessment session → allow camera → see live preview
-3. Airplane mode → pose still loads from bundled `/mediapipe/`
-4. Save attempt → open report via `/report/?id=`
+`SceneDelegate.swift` also holds two classes:
+
+- `MainViewController`, a `CAPBridgeViewController` that registers the plugin. `Main.storyboard`
+  points at it too.
+- `StationPlugin`, which uses `UIPrintInteractionController` with the web view's print formatter
+  and `isIdleTimerDisabled`.
+
+`Info.plist` has usage strings for the camera, the microphone and location when in use.
+
+**Not yet compiled.** These iOS changes have not been built, because the work was done on
+Windows. Build once on a Mac before relying on them.
+
+## Emulator smoke test (8 November 2026)
+
+The debug APK was run on an Android 17 (API 37) emulator, WebView 156, software rendering. The page
+was driven over WebView DevTools.
+
+| Check | Result |
+|---|---|
+| App starts, Capacitor native, `Station` plugin present | Pass |
+| MP4 recording supported (`video/mp4;codecs=avc1.42E01E,mp4a.40.2`) | Pass |
+| Permission prompts: location, camera and microphone requested at the same instant | Pass after the fix: one dialog at a time, no crash. Before it, the app closed. |
+| Pose model loads from the bundle; telemetry call blocked by the CSP | Pass. Lite on CPU, about 600–860 ms a frame on this emulator, which has no GPU. |
+| Sit-ups capture: setup card, "turn the phone sideways" in portrait, readiness chips, slow-phone warning | Pass |
+| Recorded attempt: spoken-announcement prompt, 3-2-1, stop, review | Pass. The clip is a 1280×720 MP4 that plays in review. |
+| No athlete in view | Pass: "Recapture required: the athlete was out of view" |
+| "Analyse a video" with a 720p MP4 | Pass: analysed and labelled "From a video" |
+| Screen kept on during capture (`KEEP_SCREEN_ON` on the window) | Pass |
+| Location fix in the WebView | Pass: ±5 m from emulator GPS |
+| Report card → Print or save PDF | Pass: Android print sheet, A4, two light pages |
+| Hindi on the athlete page | Pass: Devanagari shaped correctly |
+| Reload or deep link on a non-home screen | Pass after the fix: session, report card, bare `/athletes`; an unknown address goes home without looping |
+| Status bar icons readable in dark and sunlight themes | Pass after the fix |
+
+Not covered by the emulator: counting real sit-ups or jumps (its camera shows a virtual room with
+nobody in it), GPU-delegate speed on a real phone, and writing an actual PDF file through "Save as
+PDF". Do these with the checklist below.
+
+## Smoke checklist on a phone
+
+1. Fresh install. Sign in as coach, load the samples or add an athlete, then grant consent.
+2. Open a camera test. Allow the camera and microphone, and check the live preview and the
+   overlay line up.
+3. Turn on airplane mode, kill and reopen the app, and run a test. The model must load from the
+   bundle.
+4. Sit-ups: run a 45 s attempt. The counter and the flash, beep and buzz fire for each counted
+   sit-up, and fouls show a reason.
+5. Save the attempt. In the report, play the saved clip (MP4 on most Android phones).
+6. Use "Analyse a video" on a recorded MP4 and check the result matches.
+7. Open the report card, tap "Print or save PDF", and save a PDF. Then switch to Hindi and save
+   it again.
+8. Turn on sunlight mode (sun icon) and check the screens outdoors.
+9. 800 m GPS: allow location. The distance should count up and stop at 800 m.
 
 ## Scripts
 
 | Script | Purpose |
 |---|---|
-| `npm run build:web` | Next static export |
-| `npm run mobile:sync` | Export + `cap sync` |
+| `npm run check` | Domain, analyzer and Hindi-coverage checks |
+| `npm run build:web` | Next static export to `out/` |
+| `npm run mobile:sync` | Export, then `cap sync` |
 | `npm run mobile:android` | Sync and open Android Studio |
 | `npm run mobile:ios` | Sync and open Xcode |

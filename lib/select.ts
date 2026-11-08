@@ -40,14 +40,14 @@ export function resumableAssessment(
   return null;
 }
 
-export function athleteSummary(db: DB, athleteId: string): string | null {
+export function athleteSummary(db: DB, athleteId: string, t: (text: string) => string = (text) => text): string | null {
   const list = db.assessments.filter((item) => item.athleteId === athleteId);
   if (!list.length) return null;
   const latest = [...list].sort((a, b) => b.capturedAt.localeCompare(a.capturedAt))[0];
   const protocol = getProtocol(latest.testCode);
   if (!protocol) return null;
   const best = pickBest(attemptsFor(db, latest.id), protocol.higherIsBetter);
-  if (!best || best.value == null) return `${protocol.name} · no valid score`;
-  const demo = best.method === "demo" ? `${methodLabel(best.method)} · ` : "";
-  return `${demo}${protocol.name} · ${formatMeasurement(best.value, protocol)} ${protocol.unit}`;
+  if (!best || best.value == null) return `${t(protocol.name)} · ${t("no valid score")}`;
+  const demo = best.method === "demo" ? `${t(methodLabel(best.method))} · ` : "";
+  return `${demo}${t(protocol.name)} · ${formatMeasurement(best.value, protocol)} ${t(protocol.unit)}`;
 }

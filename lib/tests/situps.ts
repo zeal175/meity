@@ -1,0 +1,484 @@
+import { angleAt, clamp, dist, dot, len, median, sub, unit } from "../vision/geometry";
+import { poseBox } from "../vision/filters";
+import type { Keypoint, Pose, Vec } from "../vision/types";
+import { headCentre, seen, sideOf, sideScore, SideLock } from "./body";
+import {
+  qualityLabel,
+  recaptureOutcome,
+  type Analyzer,
+  type AnalyzerFrame,
+  type Check,
+  type Cue,
+  type LiveView,
+  type Outcome,
+  type TestEvent,
+} from "./types";
+
+/**
+ * Sit-ups, SAI Talent Hunt handbook (Test 9): lie back, knees bent under 90°, fingers clasped
+ * behind the neck, elbows on the mat; curl up until the elbows touch the knees; return with
+ * the elbows flat on the surface. 45 s. A foul nullifies that sit-up only:
+ *   (a) fingers not clasped behind the neck,
+ *   (b) pushing off the floor with an elbow,
+ *   (c) not returning with the elbows on the surface before sitting up again.
+ *
+ * Camera: side view at mat height, 2–3 m away, landscape. Only the near side is measured.
+ * All geometry is in pixels against a floor axis learnt while the athlete lies in the start
+ * position, so camera roll and aspect ratio do not bend the angles.
+ */
+export const SITUP_MODEL = "situp-side-2";
+
+export const SITUP = {
+  /** Torso elevation (degrees from the mat) at or below which the back is down. */
+  downDeg: 20,
+  /** Elevation that starts a new sit-up from the mat. */
+  riseDeg: 30,
+  /** The elbow–knee touch only counts with the torso at least this far up. */
+  topMinDeg: 45,
+  /** Elbow–knee distance, in torso lengths, that counts as touching. */
+  reachRatio: 0.4,
+  /** Elbow ahead of the knee towards the feet by this much (torso lengths) also counts. */
+  passMargin: 0.05,
+  /** Elbow height above the hip, in torso lengths, that counts as on the mat. */
+  elbowMatRatio: 0.12,
+  /**
+   * Rule (b): with the hands at the neck, the forearm cannot reach the floor once the torso is
+   * past ~40° (the neck is then ~0.8 torso lengths up). An elbow still on the floor there is
+   * levering the athlete up.
+   */
+  pushOffDeg: 40,
+  pushOffElbowRatio: 0.08,
+  pushOffMs: 50,
+  /** Rule (a): a clearly seen wrist this far from the head (torso lengths) is not clasped. */
+  handOffRatio: 0.75,
+  handOffMs: 250,
+  handOffFraction: 0.35,
+  /** Lost the athlete for this long in the middle of a sit-up: that sit-up is not judged. */
+  lostMs: 700,
+  /** Knee angle above this at the start is flagged (handbook: under 90°). */
+  kneeMaxDeg: 100,
+  /** Hip angle (shoulder–hip–knee) above this looks like lying in the start position. */
+  lyingHipDeg: 108,
+} as const;
+
+export interface SitUpOptions {
+  windowMs: number;
+}
+
+interface Refs {
+  /** Along the mat, from hip towards shoulder. */
+  u: Vec;
+  /** Up from the mat (the side the bent knees are on). */
+  n: Vec;
+  /** Torso length in pixels, shoulder to hip, lying flat. */
+  L: number;
+}
+
+export interface SitUpMetrics {
+  theta: number;
+  /** Elbow–knee distance / L. */
+  ek: number;
+  passed: boolean;
+  /** true = hands clearly off the neck, false = on, null = wrist hidden (treated as on). */
+  handOff: boolean | null;
+  /** Elbow height above the hip / L, null when the elbow is hidden. */
+  elbowH: number | null;
+  knee: number | null;
+  hip: number;
+  vis: number;
+  /** Shoulder separation / L when both shoulders are clear (large = not a side view). */
+  spread: number | null;
+}
+
+interface Rep {
+  start: number;
+  peak: number;
+  lastT: number;
+  reachFrames: number;
+  risingMs: number;
+  handOffMs: number;
+  handOffRun: number;
+  handsFoul: boolean;
+  pushOffRun: number;
+  pushedOff: boolean;
+  fromValidBottom: boolean;
+  judged: boolean;
+}
+
+/** Among several people, the athlete is the one lying down (the partner kneels upright). */
+export function chooseLyingPerson(poses: Pose[]): number {
+  let best = 0;
+  let bestScore = -Infinity;
+  poses.forEach((pose, i) => {
+    const k = pose.kp;
+    const s = { x: (k[11].x + k[12].x) / 2, y: (k[11].y + k[12].y) / 2 };
+    const h = { x: (k[23].x + k[24].x) / 2, y: (k[23].y + k[24].y) / 2 };
+    const t = sub(s, h);
+    const horizontal = len(t) > 0 ? Math.abs(t.x) / len(t) : 0;
+    const box = poseBox(pose);
+    const size = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
+    const score = horizontal * 2 + Math.log(Math.max(1, size)) * 0.3;
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  });
+  return best;
+}
+
+export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): SitUpMetrics | null } {
+  const lock = new SideLock();
+  const refSamples: Array<{ u: Vec; L: number; kneeUp: Vec }> = [];
+  let refs: Refs | null = null;
+  let frozen = false;
+
+  let startT: number | null = null;
+  let endT = Infinity;
+  let finished = false;
+  let phase: "wait" | "down" | "up" = "wait";
+  let rep: Rep | null = null;
+  let bottomElbowOnMat = true;
+  let count = 0;
+  let lostRun = 0;
+  let lastFrameT: number | null = null;
+  let last: SitUpMetrics | null = null;
+  let joints: { S: Vec; H: Vec; K: Vec; E: Vec | null } | null = null;
+  let lastTracked = false;
+  let cue: Cue | null = null;
+  const events: TestEvent[] = [];
+  const pending: TestEvent[] = [];
+  const kneeAtBottom: number[] = [];
+  const fouls: Record<string, number> = {};
+
+  let totalFrames = 0;
+  let trackedFrames = 0;
+  let visSum = 0;
+  let spreadBad = 0;
+  let spreadSeen = 0;
+
+  function emit(t: number, kind: string, label: string, ok: boolean) {
+    const event: TestEvent = { t: Math.round(t - (startT ?? t)), kind, label, ok };
+    events.push(event);
+    pending.push(event);
+    cue = { text: ok ? `+1  ·  ${label}` : label, tone: ok ? "good" : "bad", at: t };
+    if (!ok) fouls[label] = (fouls[label] ?? 0) + 1;
+  }
+
+  function refsFrom(u: Vec, L: number, kneeUp: Vec): Refs {
+    const a: Vec = { x: -u.y, y: u.x };
+    const b: Vec = { x: u.y, y: -u.x };
+    // "Up" is the side the bent knees are on; image-up breaks a tie.
+    let n = dot(kneeUp, a) >= dot(kneeUp, b) ? a : b;
+    if (len(kneeUp) < 1e-6) n = a.y < b.y ? a : b;
+    return { u, n, L };
+  }
+
+  function buildRefs(): Refs | null {
+    if (!refSamples.length) return null;
+    const recent = refSamples.slice(-24);
+    const u = unit({ x: median(recent.map((s) => s.u.x)), y: median(recent.map((s) => s.u.y)) });
+    const L = median(recent.map((s) => s.L));
+    const kneeUp = { x: median(recent.map((s) => s.kneeUp.x)), y: median(recent.map((s) => s.kneeUp.y)) };
+    if (L < 8 || len(u) < 0.5) return null;
+    return refsFrom(u, L, kneeUp);
+  }
+
+  function measure(pose: Pose, t: number): { m: SitUpMetrics; S: Keypoint; H: Keypoint; K: Keypoint } | null {
+    let side = lock.update(pose, t);
+    const other = side === "left" ? "right" : "left";
+    // Label flips happen in side views; use the clearer side for this frame without re-locking.
+    if (sideScore(pose, side) < sideScore(pose, other) - 0.3) side = other;
+    const j = sideOf(pose, side);
+    const S = j.shoulder;
+    const H = j.hip;
+    const K = j.knee;
+    if (!seen(S, 0.35) || !seen(H, 0.35) || !seen(K, 0.35)) return null;
+    const torso = sub(S, H);
+    const thigh = sub(K, H);
+    const hip = angleAt(S, H, K);
+    const lyingLike = hip >= SITUP.lyingHipDeg;
+    // Learn the mat axis from the start position; keep learning after GO only if it never lay down.
+    if ((!frozen || !refs) && lyingLike && len(torso) > 8) {
+      refSamples.push({ u: unit(torso), L: len(torso), kneeUp: unit(thigh) });
+      if (refSamples.length > 60) refSamples.shift();
+    }
+    const r = refs ?? buildRefs() ?? refsFrom(unit(torso), Math.max(8, len(torso)), unit(thigh));
+    const theta = (Math.atan2(dot(torso, r.n), dot(torso, r.u)) * 180) / Math.PI;
+    const E = j.elbow;
+    const elbowSeen = seen(E, 0.3);
+    const ek = elbowSeen ? dist(E, K) / r.L : Infinity;
+    const passed = elbowSeen && dot(sub(E, K), r.u) <= SITUP.passMargin * r.L && dot(sub(E, H), r.n) > 0;
+    const elbowH = elbowSeen ? dot(sub(E, H), r.n) / r.L : null;
+    const head = headCentre(pose);
+    const W = j.wrist;
+    let handOff: boolean | null = null;
+    if (seen(W, 0.55) && seen(head, 0.3)) {
+      const far = dist(W, head) / r.L > SITUP.handOffRatio;
+      // Reaching past the knees with the hands is also a foul.
+      const reaching = dot(sub(W, K), r.u) < -0.15 * r.L;
+      handOff = far || reaching;
+    }
+    const ankle = seen(j.ankle, 0.3) ? j.ankle : seen(j.heel, 0.3) ? j.heel : null;
+    const knee = ankle ? angleAt(H, K, ankle) : null;
+    const ls = pose.kp[11];
+    const rs = pose.kp[12];
+    const spread = seen(ls, 0.65) && seen(rs, 0.65) ? dist(ls, rs) / r.L : null;
+    const vis = Math.min(S.v, H.v, K.v, elbowSeen ? E.v : 0.3);
+    joints = { S, H, K, E: elbowSeen ? E : null };
+    return { m: { theta, ek, passed, handOff, elbowH, knee, hip, vis, spread }, S, H, K };
+  }
+
+  function startRep(t: number, theta: number): void {
+    rep = {
+      start: t,
+      peak: theta,
+      lastT: t,
+      reachFrames: 0,
+      risingMs: 0,
+      handOffMs: 0,
+      handOffRun: 0,
+      handsFoul: false,
+      pushOffRun: 0,
+      pushedOff: false,
+      fromValidBottom: bottomElbowOnMat,
+      judged: false,
+    };
+    phase = "up";
+  }
+
+  function judge(t: number): void {
+    if (!rep || rep.judged) return;
+    rep.judged = true;
+    if (t > endT) return;
+    if (!rep.fromValidBottom) emit(t, "foul", "Elbows not back on the mat first", false);
+    else if (rep.handsFoul) emit(t, "foul", "Fingers not clasped behind the neck", false);
+    else if (rep.pushedOff) emit(t, "foul", "Pushed off the floor with an elbow", false);
+    else {
+      count += 1;
+      emit(t, "rep", `Sit-up ${count}`, true);
+    }
+  }
+
+  function step(t: number, m: SitUpMetrics): void {
+    const dt = lastFrameT == null ? 33 : clamp(t - lastFrameT, 1, 250);
+    if (phase === "wait") {
+      if (m.theta <= SITUP.downDeg) {
+        phase = "down";
+        bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
+      }
+      return;
+    }
+    if (phase === "down") {
+      if (m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio) bottomElbowOnMat = true;
+      if (m.knee != null && kneeAtBottom.length < 400) kneeAtBottom.push(m.knee);
+      if (m.theta >= SITUP.riseDeg) startRep(t, m.theta);
+      return;
+    }
+    // phase === "up"
+    const r = rep!;
+    r.peak = Math.max(r.peak, m.theta);
+    if (!r.judged) {
+      r.risingMs += dt;
+      if (m.handOff === true) {
+        r.handOffMs += dt;
+        r.handOffRun += dt;
+      } else {
+        r.handOffRun = 0;
+      }
+      if (r.handOffRun >= SITUP.handOffMs || (r.risingMs > 400 && r.handOffMs / r.risingMs >= SITUP.handOffFraction)) {
+        r.handsFoul = true;
+      }
+      if (m.theta >= SITUP.pushOffDeg && m.elbowH != null && m.elbowH <= SITUP.pushOffElbowRatio) {
+        r.pushOffRun += dt;
+        if (r.pushOffRun >= SITUP.pushOffMs) r.pushedOff = true;
+      } else {
+        r.pushOffRun = 0;
+      }
+      const touching = m.theta >= SITUP.topMinDeg && (m.ek <= SITUP.reachRatio || m.passed);
+      r.reachFrames = touching ? r.reachFrames + 1 : 0;
+      // Two frames in a row, or one when frames are sparse (slow phone).
+      if (r.reachFrames >= 2 || (touching && dt >= 70)) judge(t);
+      if (!r.judged && t - r.start > 3000 && (!cue || t - cue.at > 2500)) {
+        cue = { text: "Curl up until the elbows touch the knees", tone: "warn", at: t };
+      }
+    }
+    if (m.theta <= SITUP.downDeg) {
+      if (!r.judged && r.peak >= 35 && t <= endT) {
+        r.judged = true;
+        emit(t, "foul", "Elbows did not reach the knees", false);
+      }
+      rep = null;
+      phase = "down";
+      bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
+    }
+  }
+
+  return {
+    get finished() {
+      return finished;
+    },
+    metrics: () => last,
+    start(t) {
+      startT = t;
+      endT = t + options.windowMs;
+      frozen = true;
+      refs = buildRefs();
+      phase = last && last.theta <= SITUP.riseDeg ? "down" : "wait";
+      bottomElbowOnMat = true;
+      lostRun = 0;
+    },
+    push(frame: AnalyzerFrame) {
+      if (finished) return;
+      const t = frame.t;
+      if (startT != null && t >= endT) {
+        finished = true;
+        lastFrameT = t;
+        return;
+      }
+      const pose = frame.athlete;
+      const measured = pose ? measure(pose, t) : null;
+      if (startT != null && t >= startT) {
+        totalFrames += 1;
+        if (frozen && !refs && refSamples.length >= 5) refs = buildRefs();
+      }
+      if (!measured) {
+        lastTracked = false;
+        if (startT != null && t >= startT) {
+          lostRun += lastFrameT == null ? 0 : clamp(t - lastFrameT, 0, 250);
+          if (lostRun >= SITUP.lostMs && phase !== "wait") {
+            if (phase === "up" && rep && !rep.judged) {
+              rep.judged = true;
+              emit(t, "foul", "Lost sight of the athlete", false);
+            }
+            rep = null;
+            phase = "wait";
+          }
+        }
+        lastFrameT = t;
+        return;
+      }
+      lostRun = 0;
+      lastTracked = true;
+      last = measured.m;
+      if (startT != null && t >= startT) {
+        trackedFrames += 1;
+        visSum += measured.m.vis;
+        if (measured.m.spread != null) {
+          spreadSeen += 1;
+          if (measured.m.spread > 0.45) spreadBad += 1;
+        }
+        step(t, measured.m);
+      }
+      lastFrameT = t;
+    },
+    view(t) {
+      const running = startT != null && !finished;
+      const m = last;
+      const checks: Check[] = [
+        { id: "athlete", label: "Athlete in view", ok: lastTracked },
+        {
+          id: "side",
+          label: "Side view",
+          ok: !lastTracked || !m ? null : m.spread == null ? true : m.spread <= 0.45,
+        },
+        { id: "lying", label: "Lying back", ok: !lastTracked || !m ? null : m.hip >= SITUP.lyingHipDeg },
+        {
+          id: "knees",
+          label: "Knees bent",
+          ok: !lastTracked || !m || m.knee == null ? null : m.knee <= SITUP.kneeMaxDeg + 10,
+        },
+        { id: "hands", label: "Hands behind neck", ok: !lastTracked || !m ? null : m.handOff !== true },
+      ];
+      const left = startT == null ? options.windowMs : Math.max(0, endT - t);
+      return {
+        primary: String(count),
+        unit: count === 1 ? "sit-up" : "sit-ups",
+        caption: startT == null ? "Lie back, knees bent, fingers clasped behind the neck" : finished ? "Time" : "{s} s left",
+        captionParams: { s: (left / 1000).toFixed(1) },
+        status: finished ? "done" : running ? "running" : "setup",
+        gauge: m ? clamp(m.theta / 80, 0, 1) : null,
+        cue: cue && t - cue.at < 1600 ? cue : null,
+        checks,
+      };
+    },
+    drainEvents() {
+      return pending.splice(0, pending.length);
+    },
+    draw(painter) {
+      if (!joints || !lastTracked) return;
+      painter.line(joints.H, joints.S, "info", 4);
+      if (joints.E) {
+        const touching = last != null && last.theta >= SITUP.topMinDeg && (last.ek <= SITUP.reachRatio || last.passed);
+        painter.line(joints.E, joints.K, touching ? "good" : "guide", touching ? 5 : 2, !touching);
+        painter.ring(joints.K, touching ? 16 : 12, touching ? "good" : "guide");
+      }
+    },
+    finish(t): Outcome {
+      finished = true;
+      const durationMs = startT == null ? 0 : Math.round(Math.min(t, endT) - startT);
+      if (startT == null || totalFrames === 0) {
+        return recaptureOutcome("The attempt did not start. Press start with the athlete lying in view.", SITUP_MODEL, durationMs);
+      }
+      const coverage = trackedFrames / totalFrames;
+      if (coverage < 0.5) {
+        return recaptureOutcome(
+          "The athlete was out of view for too much of the attempt. Move the phone back and keep the whole body in frame.",
+          SITUP_MODEL,
+          durationMs,
+          events,
+        );
+      }
+      const seconds = Math.max(1, durationMs / 1000);
+      const fps = totalFrames / seconds;
+      const meanVis = trackedFrames ? visSum / trackedFrames : 0;
+      const sideOk = spreadSeen < 10 || spreadBad / spreadSeen < 0.3;
+      const score = Math.round(
+        100 *
+          Math.pow(clamp(coverage, 0, 1), 1.2) *
+          clamp((meanVis - 0.3) / 0.45, 0.25, 1) *
+          clamp(fps / 12, 0.35, 1) *
+          (sideOk ? 1 : 0.85),
+      );
+      const kneeMedian = kneeAtBottom.length ? median(kneeAtBottom) : null;
+      const notes: string[] = [];
+      if (!sideOk) notes.push("The camera was not side-on for much of the attempt.");
+      if (kneeMedian != null && kneeMedian > SITUP.kneeMaxDeg) notes.push(`Knees were about ${Math.round(kneeMedian)}° (handbook: under 90°).`);
+      if (fps < 10) notes.push(`Tracking ran at ${fps.toFixed(0)} frames a second; quick sit-ups may be missed.`);
+      const foulTotal = Object.values(fouls).reduce((a, b) => a + b, 0);
+      const stoppedEarly = durationMs + 500 < options.windowMs;
+      const secs = Math.round(durationMs / 1000);
+      const sentences = [
+        count === 1
+          ? foulTotal
+            ? `1 correct sit-up in ${secs} s, ${foulTotal} not counted.`
+            : `1 correct sit-up in ${secs} s.`
+          : foulTotal
+            ? `${count} correct sit-ups in ${secs} s, ${foulTotal} not counted.`
+            : `${count} correct sit-ups in ${secs} s.`,
+      ];
+      if (stoppedEarly) sentences.push(`Stopped before the ${Math.round(options.windowMs / 1000)} s buzzer.`);
+      const feedback = [...sentences, ...notes].join(" ");
+      return {
+        value: count,
+        validity: "valid",
+        invalidReason: null,
+        feedback,
+        confidence: clamp(score, 0, 99),
+        quality: qualityLabel(score),
+        events,
+        details: {
+          counted: count,
+          fouls: foulTotal,
+          ...Object.fromEntries(Object.entries(fouls).map(([k, v]) => [`foul: ${k}`, v])),
+          coverage: Math.round(coverage * 100) / 100,
+          fps: Math.round(fps * 10) / 10,
+          kneeDeg: kneeMedian == null ? null : Math.round(kneeMedian),
+          side: lock.current,
+          windowMs: options.windowMs,
+        },
+        modelVersion: SITUP_MODEL,
+        durationMs,
+      };
+    },
+  };
+}

@@ -1,0 +1,169 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { HI } from "./hi";
+
+/**
+ * English is the source language: every UI string is written in English and used as its own
+ * key. The Hindi table maps those strings to Hindi. A missing entry falls back to English, so
+ * nothing ever shows a raw key. `{name}` placeholders are filled from the second argument.
+ *
+ * Strings built at run time (an analyzer's "Landed 4.94 m", a result line with several
+ * sentences) are matched against the table's templates: "Landed {m} m" catches "Landed 4.94 m"
+ * and fills the Hindi template with the same values. A string that matches nothing as a whole
+ * is translated sentence by sentence.
+ */
+export type Lang = "en" | "hi";
+
+const STORAGE_KEY = "athletevision.lang";
+
+type Params = Record<string, string | number>;
+export type Translate = (text: string, params?: Params) => string;
+
+function fill(text: string, params?: Params): string {
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in params ? String(params[key]) : match));
+}
+
+interface Template {
+  re: RegExp;
+  names: string[];
+  target: string;
+  /** Literal characters in the template; more literal text means a more specific match. */
+  weight: number;
+}
+
+function compile(table: Record<string, string>): Template[] {
+  const list: Template[] = [];
+  for (const [source, target] of Object.entries(table)) {
+    if (!source.includes("{")) continue;
+    const names: string[] = [];
+    const pattern = source
+      .split(/(\{\w+\})/)
+      .map((part) => {
+        const m = /^\{(\w+)\}$/.exec(part);
+        if (m) {
+          names.push(m[1]);
+          return "(.+?)";
+        }
+        return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      })
+      .join("");
+    const weight = source.replace(/\{\w+\}/g, "").trim().length;
+    // A template that is almost all placeholder would swallow unrelated text.
+    if (!names.length || weight < 3) continue;
+    list.push({ re: new RegExp(`^${pattern}$`), names, target, weight });
+  }
+  return list.sort((a, b) => b.weight - a.weight);
+}
+
+/** Sentence breaks inside composed text: ". " before a capital, a digit or a sign. */
+const SENTENCE_BREAK = /(?<=[.!?])\s+(?=[A-Z0-9(“"±+−])/;
+
+function makeTranslator(table: Record<string, string>) {
+  let templates: Template[] | null = null;
+  const cache = new Map<string, string>();
+
+  function lookup(text: string, depth: number): string | null {
+    const direct = table[text];
+    if (direct != null) return direct;
+    if (depth > 2 || !/[A-Za-z]/.test(text)) return null;
+    templates ??= compile(table);
+    for (const tpl of templates) {
+      const m = tpl.re.exec(text);
+      if (!m) continue;
+      const values: Params = {};
+      tpl.names.forEach((name, i) => {
+        const raw = m[i + 1];
+        values[name] = lookup(raw, depth + 1) ?? raw;
+      });
+      return fill(tpl.target, values);
+    }
+    return null;
+  }
+
+  return (text: string): string => {
+    const hit = cache.get(text);
+    if (hit != null) return hit;
+    let out = lookup(text, 0);
+    if (out == null) {
+      const parts = text.split(SENTENCE_BREAK);
+      out = text;
+      if (parts.length > 1) {
+        let any = false;
+        const done = parts.map((part) => {
+          const value = lookup(part, 0);
+          if (value != null) any = true;
+          return value ?? part;
+        });
+        if (any) out = done.join(" ");
+      }
+    }
+    if (cache.size > 4000) cache.clear();
+    cache.set(text, out);
+    return out;
+  };
+}
+
+const toHindi = makeTranslator(HI);
+
+export function translate(lang: Lang, text: string, params?: Params): string {
+  if (lang !== "hi" || !text) return fill(text, params);
+  if (params) return fill(HI[text] ?? text, params);
+  return toHindi(text);
+}
+
+interface I18n {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  t: Translate;
+}
+
+const Context = createContext<I18n>({
+  lang: "en",
+  setLang: () => {},
+  t: (text, params) => fill(text, params),
+});
+
+export function LanguageProvider({ children }: { children: React.ReactNode }) {
+  const [lang, setLangState] = useState<Lang>("en");
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY);
+      if (saved === "hi" || saved === "en") setLangState(saved);
+    } catch {
+      // Storage blocked: stay in English.
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang === "hi" ? "hi" : "en";
+  }, [lang]);
+
+  const setLang = useCallback((next: Lang) => {
+    setLangState(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // Not persisted; still switches for this visit.
+    }
+  }, []);
+
+  const t = useCallback<Translate>((text, params) => translate(lang, text, params), [lang]);
+  const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
+}
+
+export function useI18n(): I18n {
+  return useContext(Context);
+}
+
+export function useT(): Translate {
+  return useContext(Context).t;
+}
+
+/** Locale for dates and numbers. */
+export function localeOf(lang: Lang): string {
+  return lang === "hi" ? "hi-IN" : "en-IN";
+}

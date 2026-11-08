@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Screen } from "@/components/Screen";
 import { grantConsent, revokeConsent, updateAthlete } from "@/lib/actions";
 import {
@@ -10,16 +10,22 @@ import {
   ageGroupLabel,
   ageYears,
   formatDob,
-  formatMeasurement,
+  formatResult,
   formatWhen,
   getProtocol,
   isMinor,
   methodLabel,
   pickBest,
 } from "@/lib/domain";
+import { localeOf, useI18n, useT } from "@/lib/i18n";
+import { BATTERY, nextTest, resultIndex, type TestResult } from "@/lib/norms";
 import { attemptsFor, canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
-import type { ConsentScopes, Sex } from "@/lib/types";
+import type { ConsentScopes, Sex, TestCode } from "@/lib/types";
+
+function sessionHref(athleteId: string, code: TestCode): string {
+  return `/assess/session?athleteId=${encodeURIComponent(athleteId)}&testCode=${encodeURIComponent(code)}`;
+}
 
 export default function AthleteDetailPage() {
   return (
@@ -32,16 +38,17 @@ export default function AthleteDetailPage() {
 function AthleteDetailBody() {
   const search = useSearchParams();
   const id = search.get("id") ?? "";
-  const { db, commit } = useStore();
+  const { db } = useStore();
+  const t = useT();
   const athlete = db?.athletes.find((item) => item.id === id);
 
   useEffect(() => {
-    document.title = athlete ? `${athlete.name} · AthleteVision` : "Athlete · AthleteVision";
-  }, [athlete]);
+    document.title = athlete ? `${athlete.name} · AthleteVision` : `${t("Athlete")} · AthleteVision`;
+  }, [athlete, t]);
 
   return (
     <Screen>
-      {db && athlete ? <Detail /> : db ? <p>This athlete is not on this device.</p> : null}
+      {db && athlete ? <Detail /> : db ? <p>{t("This athlete is not on this device.")}</p> : null}
     </Screen>
   );
 }
@@ -53,8 +60,10 @@ function Detail() {
   const athlete = db?.athletes.find((item) => item.id === id);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
+  const { t, lang } = useI18n();
+  const index = useMemo(() => (db ? resultIndex(db) : null), [db]);
 
-  if (!db || !athlete || !db.session) return null;
+  if (!db || !athlete || !db.session || !index) return null;
 
   const consent = consentFor(db, athlete.id);
   const allowed = canCapture(consent);
@@ -63,6 +72,9 @@ function Detail() {
   const history = db.assessments
     .filter((item) => item.athleteId === athlete.id)
     .sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  const results = index.get(athlete.id) ?? new Map<TestCode, TestResult>();
+  const next = nextTest(index, athlete.id);
+  const nextProtocol = next ? getProtocol(next) : undefined;
 
   return (
     <>
@@ -71,25 +83,79 @@ function Detail() {
         <div>
           <h1>{athlete.name}</h1>
           <p className="lede">
-            {ageGroupLabel(group)} · {ageYears(athlete.dob)} yrs · {athlete.sex === "female" ? "Female" : "Male"} ·{" "}
+            {t(ageGroupLabel(group))} · {t("{n} yrs", { n: ageYears(athlete.dob) })} · {athlete.sex === "female" ? t("Female") : t("Male")} ·{" "}
             {athlete.organisation}
           </p>
         </div>
         <div className="actions">
-          {allowed ? (
-            <Link className="btn btn-primary" href={`/assess?athleteId=${encodeURIComponent(athlete.id)}`}>
-              Start assessment
-            </Link>
-          ) : (
+          {!allowed ? (
             <button className="btn btn-primary" type="button" disabled>
-              Consent required
+              {t("Consent required")}
             </button>
-          )}
+          ) : next && nextProtocol ? (
+            <Link className="btn btn-primary" href={sessionHref(athlete.id, next)}>
+              {t("Next test: {name}", { name: t(nextProtocol.name) })}
+            </Link>
+          ) : null}
+          <Link
+            className={allowed && next ? "btn btn-ghost" : "btn btn-primary"}
+            href={`/athletes/card?id=${encodeURIComponent(athlete.id)}`}
+          >
+            {t("Report card")}
+          </Link>
+          {allowed ? (
+            <Link className="btn btn-ghost" href={`/assess?athleteId=${encodeURIComponent(athlete.id)}`}>
+              {t("All tests")}
+            </Link>
+          ) : null}
           <button className="btn btn-ghost" type="button" onClick={() => setEditing((value) => !value)}>
-            {editing ? "Close edit" : "Edit profile"}
+            {editing ? t("Close edit") : t("Edit profile")}
           </button>
         </div>
       </div>
+
+      <section className="battery-section">
+        <div className="section-row">
+          <h2>{t("Test battery")}</h2>
+          <span className="meta">{t("{n} of {total}", { n: results.size, total: BATTERY.length })}</span>
+        </div>
+        <div className="battery">
+          {BATTERY.map((code, position) => {
+            const protocol = getProtocol(code);
+            if (!protocol) return null;
+            const result = results.get(code);
+            const isNext = allowed && code === next;
+            const href = result
+              ? `/report?id=${encodeURIComponent(result.assessment.id)}`
+              : allowed
+                ? sessionHref(athlete.id, code)
+                : null;
+            const className = `battery-tile${result ? " is-done" : ""}${isNext ? " is-next" : ""}`;
+            const body = (
+              <>
+                <span className="battery-num">{position + 1}</span>
+                <span className="battery-name">{t(protocol.name)}</span>
+                <span className="battery-value">
+                  {result
+                    ? `${result.attempt.method === "demo" ? `${t(methodLabel(result.attempt.method))} · ` : ""}${formatResult(result.value, protocol, t)}`
+                    : isNext
+                      ? t("Next")
+                      : t("Not done")}
+                </span>
+              </>
+            );
+            return href ? (
+              <Link key={code} href={href} className={className}>
+                {body}
+              </Link>
+            ) : (
+              <div key={code} className={className}>
+                {body}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       <div className="grid-2">
         <section>
@@ -108,7 +174,7 @@ function Detail() {
               }}
               onSave={(fields) => {
                 if (!fields.name.trim() || !fields.dob || !fields.organisation.trim()) {
-                  setError("Name, date of birth, and organisation are required.");
+                  setError(t("Name, date of birth, and organisation are required."));
                   return;
                 }
                 setError("");
@@ -125,38 +191,38 @@ function Detail() {
           ) : (
             <div className="facts">
               <p>
-                <span>Date of birth</span>
-                {formatDob(athlete.dob)}
+                <span>{t("Date of birth")}</span>
+                {formatDob(athlete.dob, localeOf(lang))}
               </p>
               <p>
-                <span>Guardian</span>
-                {athlete.guardianName || "Not recorded"}
+                <span>{t("Guardian")}</span>
+                {athlete.guardianName || t("Not recorded")}
               </p>
               <p>
-                <span>Age status</span>
-                {minor ? "Under 18, guardian consent required" : "18 or over"}
+                <span>{t("Age status")}</span>
+                {minor ? t("Under 18, guardian consent required") : t("18 or over")}
               </p>
               <p>
-                <span>Mother height</span>
+                <span>{t("Mother height")}</span>
                 {athlete.motherHeightCm == null
-                  ? "Not recorded"
-                  : `${athlete.motherHeightCm} cm · ${athlete.motherHeightSource === "measured" ? "Measured" : "Self-reported"}`}
+                  ? t("Not recorded")
+                  : `${athlete.motherHeightCm} ${t("cm")} · ${athlete.motherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
               </p>
               <p>
-                <span>Father height</span>
+                <span>{t("Father height")}</span>
                 {athlete.fatherHeightCm == null
-                  ? "Not recorded"
-                  : `${athlete.fatherHeightCm} cm · ${athlete.fatherHeightSource === "measured" ? "Measured" : "Self-reported"}`}
+                  ? t("Not recorded")
+                  : `${athlete.fatherHeightCm} ${t("cm")} · ${athlete.fatherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
               </p>
             </div>
           )}
           {error ? <p className="error">{error}</p> : null}
 
           <div className="block">
-            <h2>History</h2>
+            <h2>{t("History")}</h2>
             {history.length === 0 ? (
               <p className="note" style={{ marginTop: 12 }}>
-                No saved assessments yet.
+                {t("No saved assessments yet.")}
               </p>
             ) : (
               <div className="stack" style={{ marginTop: 8 }}>
@@ -167,20 +233,20 @@ function Detail() {
                   return (
                     <Link key={assessment.id} href={`/report?id=${encodeURIComponent(assessment.id)}`} className="person">
                       <div>
-                        <strong>{protocol?.name}</strong>
+                        <strong>{protocol ? t(protocol.name) : assessment.testCode}</strong>
                         <p className="meta">
-                          {formatWhen(assessment.capturedAt)} · {assessment.variantLabel} · {attempts.length}{" "}
-                          {attempts.length === 1 ? "attempt" : "attempts"}
+                          {formatWhen(assessment.capturedAt, localeOf(lang))} · {t(assessment.variantLabel)} ·{" "}
+                          {attempts.length === 1 ? t("1 attempt") : t("{n} attempts", { n: attempts.length })}
                         </p>
                       </div>
                       <div className="person-side">
                         <span className="pill">
-                          {best?.method === "demo" ? methodLabel(best.method) : "On device"}
+                          {best?.method === "demo" ? t(methodLabel(best.method)) : t("On device")}
                         </span>
                         <span className="meta">
                           {best && protocol && best.value != null
-                            ? `${best.method === "demo" ? `${methodLabel(best.method)} · ` : "Best "}${formatMeasurement(best.value, protocol)} ${protocol.unit}`
-                            : "No valid score"}
+                            ? `${best.method === "demo" ? `${t(methodLabel(best.method))} · ` : `${t("Best")} `}${formatResult(best.value, protocol, t)}`
+                            : t("No valid score")}
                         </span>
                       </div>
                     </Link>
@@ -201,7 +267,7 @@ function Detail() {
           sharing={Boolean(consent?.scopes.sharing)}
           onGrant={(grantedBy, scopes) => {
             if (minor && !athlete.guardianName.trim()) {
-              setError("Add a guardian name on the profile before consent.");
+              setError(t("Add a guardian name on the profile before consent."));
               return;
             }
             setError("");
@@ -251,6 +317,7 @@ function ProfileForm({
     fatherHeightSource: import("@/lib/types").HeightSource | null;
   }) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState(initial.name);
   const [dob, setDob] = useState(initial.dob);
   const [sex, setSex] = useState<Sex>(initial.sex);
@@ -285,65 +352,65 @@ function ProfileForm({
       }}
     >
       <label className="field">
-        <span className="field-label">Full name</span>
+        <span className="field-label">{t("Full name")}</span>
         <input className="input" value={name} onChange={(event) => setName(event.target.value)} />
       </label>
       <label className="field">
-        <span className="field-label">Date of birth</span>
+        <span className="field-label">{t("Date of birth")}</span>
         <input className="input" type="date" value={dob} onChange={(event) => setDob(event.target.value)} />
       </label>
       <div className="field">
-        <span className="field-label">Sex</span>
+        <span className="field-label">{t("Sex")}</span>
         <div className="segment">
           <button type="button" className={sex === "female" ? "is-on" : ""} onClick={() => setSex("female")}>
-            Female
+            {t("Female")}
           </button>
           <button type="button" className={sex === "male" ? "is-on" : ""} onClick={() => setSex("male")}>
-            Male
+            {t("Male")}
           </button>
         </div>
       </div>
       <label className="field">
-        <span className="field-label">School or academy</span>
+        <span className="field-label">{t("School or academy")}</span>
         <input className="input" value={organisation} onChange={(event) => setOrganisation(event.target.value)} />
       </label>
       <label className="field">
-        <span className="field-label">Guardian name</span>
+        <span className="field-label">{t("Guardian name")}</span>
         <input className="input" value={guardianName} onChange={(event) => setGuardianName(event.target.value)} />
       </label>
       <label className="field">
-        <span className="field-label">Mother height (cm)</span>
+        <span className="field-label">{t("Mother height (cm)")}</span>
         <input className="input" inputMode="numeric" value={motherHeight} onChange={(event) => setMotherHeight(event.target.value)} />
       </label>
       <div className="field">
-        <span className="field-label">Mother source</span>
+        <span className="field-label">{t("Mother source")}</span>
         <div className="segment">
           <button type="button" className={motherSource === "measured" ? "is-on" : ""} onClick={() => setMotherSource("measured")}>
-            Measured
+            {t("Measured")}
           </button>
           <button type="button" className={motherSource === "reported" ? "is-on" : ""} onClick={() => setMotherSource("reported")}>
-            Self-reported
+            {t("Self-reported")}
           </button>
         </div>
       </div>
       <label className="field">
-        <span className="field-label">Father height (cm)</span>
+        <span className="field-label">{t("Father height (cm)")}</span>
         <input className="input" inputMode="numeric" value={fatherHeight} onChange={(event) => setFatherHeight(event.target.value)} />
       </label>
       <div className="field">
-        <span className="field-label">Father source</span>
+        <span className="field-label">{t("Father source")}</span>
         <div className="segment">
           <button type="button" className={fatherSource === "measured" ? "is-on" : ""} onClick={() => setFatherSource("measured")}>
-            Measured
+            {t("Measured")}
           </button>
           <button type="button" className={fatherSource === "reported" ? "is-on" : ""} onClick={() => setFatherSource("reported")}>
-            Self-reported
+            {t("Self-reported")}
           </button>
         </div>
       </div>
       <div className="actions" style={{ marginTop: 20 }}>
         <button className="btn btn-primary" type="submit">
-          Save profile
+          {t("Save profile")}
         </button>
       </div>
     </form>
@@ -371,6 +438,7 @@ function ConsentPanel({
   onGrant: (grantedBy: string, scopes: ConsentScopes) => void;
   onRevoke: () => void;
 }) {
+  const t = useT();
   const [by, setBy] = useState(grantedBy);
   const [scopes, setScopes] = useState<ConsentScopes>({
     capture: true,
@@ -391,28 +459,28 @@ function ConsentPanel({
 
   return (
     <section>
-      <h2>Consent</h2>
+      <h2>{t("Consent")}</h2>
       <p className="note" style={{ marginTop: 12 }}>
         {minor
-          ? `Under 18. A guardian grants consent before any recording. ${guardianName ? `Guardian on file: ${guardianName}.` : "Add a guardian name first."}`
-          : `${athleteName} can grant consent directly.`}
+          ? `${t("Under 18. A guardian grants consent before any recording.")} ${guardianName ? t("Guardian on file: {name}.", { name: guardianName }) : t("Add a guardian name first.")}`
+          : t("{name} can grant consent directly.", { name: athleteName })}
       </p>
       <p style={{ marginTop: 16 }}>
         <span className={allowed ? "pill pill-good" : revoked ? "pill pill-bad" : "pill pill-warn"}>
-          {allowed ? "Capture allowed" : revoked ? "Consent revoked" : "Not granted"}
+          {allowed ? t("Capture allowed") : revoked ? t("Consent revoked") : t("Not granted")}
         </span>
       </p>
       <label className="field">
-        <span className="field-label">Consent given by</span>
+        <span className="field-label">{t("Consent given by")}</span>
         <input className="input" value={by} onChange={(event) => setBy(event.target.value)} />
       </label>
       <div style={{ marginTop: 8 }}>
         {(
           [
-            ["capture", "Capture video on this device"],
-            ["storage", "Store the result on this device"],
-            ["analysis", "Analyse the attempt on this device"],
-            ["sharing", "Allow a later upload, only if you connect sync"],
+            ["capture", t("Capture video on this device")],
+            ["storage", t("Store the result on this device")],
+            ["analysis", t("Analyse the attempt on this device")],
+            ["sharing", t("Allow a later upload, only if you connect sync")],
           ] as const
         ).map(([key, label]) => (
           <label key={key} className="check">
@@ -423,10 +491,10 @@ function ConsentPanel({
       </div>
       <div className="actions" style={{ marginTop: 20 }}>
         <button className="btn btn-primary" type="button" disabled={!ready} onClick={() => onGrant(by, scopes)}>
-          Grant consent
+          {t("Grant consent")}
         </button>
         <button className="btn btn-ghost" type="button" disabled={!allowed} onClick={onRevoke}>
-          Revoke
+          {t("Revoke")}
         </button>
       </div>
     </section>

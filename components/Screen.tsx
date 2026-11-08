@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import type { Assessment, Session } from "@/lib/types";
+import { useI18n, useT } from "@/lib/i18n";
+import { syncSystemBars } from "@/lib/native";
 import { useStore } from "@/lib/store";
-import { IconAthletes, IconBack, IconQueue, IconShield, Logo } from "./Icons";
+import { IconAthletes, IconBack, IconQueue, IconShield, IconSun, Logo } from "./Icons";
 
 export function Phone({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) {
   return (
@@ -41,6 +43,10 @@ function backTarget(
   if (base === "/athletes" || base === "/queue" || base === "/privacy") return null;
   if (base === "/athletes/new") return "/athletes";
   if (base === "/athletes/detail") return "/athletes";
+  if (base === "/athletes/card") {
+    const athleteId = search.get("id");
+    return athleteId ? `/athletes/detail?id=${encodeURIComponent(athleteId)}` : "/athletes";
+  }
   if (base === "/assess") {
     const athleteId = search.get("athleteId");
     return athleteId ? `/athletes/detail?id=${encodeURIComponent(athleteId)}` : "/athletes";
@@ -70,27 +76,28 @@ function Shell({
 }) {
   const path = usePathname();
   const search = useSearchParams();
+  const { t } = useI18n();
   const back = backTarget(path, search, assessments);
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
-  const homeLabel = session.role === "coach" ? "Athletes" : "Profile";
+  const homeLabel = session.role === "coach" ? t("Athletes") : t("Profile");
 
   return (
     <Phone
       footer={
         back ? null : (
-          <nav className="tabbar" aria-label="Primary">
+          <nav className="tabbar" aria-label={t("Primary")}>
             <Link href="/athletes" className={athletesOn ? "tab is-on" : "tab"}>
               <IconAthletes />
               {homeLabel}
             </Link>
             <Link href="/queue" className={path.startsWith("/queue") ? "tab is-on" : "tab"}>
               <IconQueue />
-              Queue
+              {t("Queue")}
               {queued > 0 ? <span className="tab-count">{queued}</span> : null}
             </Link>
             <Link href="/privacy" className={path.startsWith("/privacy") ? "tab is-on" : "tab"}>
               <IconShield />
-              Privacy
+              {t("Privacy")}
             </Link>
           </nav>
         )
@@ -98,7 +105,7 @@ function Shell({
     >
       <header className="appbar">
         {back ? (
-          <Link href={back} className="icon-btn" aria-label="Back">
+          <Link href={back} className="icon-btn" aria-label={t("Back")}>
             <IconBack />
           </Link>
         ) : (
@@ -107,10 +114,73 @@ function Shell({
             AthleteVision
           </Link>
         )}
-        <span className="appbar-meta">{session.role === "coach" ? "Coach" : "Athlete"}</span>
+        <div className="appbar-end">
+          <ThemeSwitch />
+          <LanguageSwitch />
+          <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
+        </div>
       </header>
       <main className="screen">{children}</main>
     </Phone>
+  );
+}
+
+const THEME_KEY = "athletevision.theme";
+
+/**
+ * Sunlight mode: black on white with a dark green accent, for testing outdoors in direct sun
+ * where the dark theme washes out. The choice is kept on the phone; layout.tsx applies it
+ * before the first paint.
+ */
+export function ThemeSwitch() {
+  const t = useT();
+  const [sun, setSun] = useState(false);
+
+  useEffect(() => {
+    const on = document.documentElement.getAttribute("data-theme") === "sun";
+    setSun(on);
+    syncSystemBars(on);
+  }, []);
+
+  return (
+    <button
+      type="button"
+      className={sun ? "lang-btn theme-btn is-on" : "lang-btn theme-btn"}
+      aria-pressed={sun}
+      aria-label={t("Sunlight mode")}
+      title={t("Sunlight mode")}
+      onClick={() => {
+        const next = !sun;
+        setSun(next);
+        if (next) document.documentElement.setAttribute("data-theme", "sun");
+        else document.documentElement.removeAttribute("data-theme");
+        syncSystemBars(next);
+        try {
+          localStorage.setItem(THEME_KEY, next ? "sun" : "dark");
+        } catch {
+          // Private mode: the choice lasts for this visit.
+        }
+      }}
+    >
+      <IconSun />
+    </button>
+  );
+}
+
+/** One tap between English and Hindi; the button names the language it switches to. */
+export function LanguageSwitch() {
+  const { lang, setLang, t } = useI18n();
+  const next = lang === "hi" ? "en" : "hi";
+  return (
+    <button
+      type="button"
+      className="lang-btn"
+      onClick={() => setLang(next)}
+      aria-label={`${t("Language")}: ${next === "hi" ? "हिन्दी" : "English"}`}
+      lang={next}
+    >
+      {next === "hi" ? "हिन्दी" : "English"}
+    </button>
   );
 }
 

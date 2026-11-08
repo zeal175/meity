@@ -3,8 +3,10 @@ export type Sex = "female" | "male";
 export type AgeGroup = "U-12" | "12+";
 export type SyncStatus = "queued" | "synced";
 export type Validity = "valid" | "invalid" | "recapture";
-export type Method = "ai" | "manual" | "demo";
-export type CaptureMode = "ai" | "manual";
+/** ai: measured from video. timer: timed by the app's clock (stopwatch or GPS). manual: typed in. */
+export type Method = "ai" | "timer" | "manual" | "demo";
+export type CaptureMode = "ai" | "timer" | "manual";
+export type Quality = "high" | "medium" | "low";
 export type Phase = "mvp" | "later";
 export type HeightSource = "measured" | "reported";
 
@@ -85,15 +87,48 @@ export interface Attempt {
   durationMs: number | null;
   modelVersion: string | null;
   createdAt: string;
+  /** What the analyzer saw: reps, fouls, splits, quality. Absent on older records. */
+  details?: AttemptDetails | null;
+  /** Where the attempt was recorded, when location was allowed. */
+  geo?: Geo | null;
 }
 
-/** Cloud path stays null unless a later sync adapter uploads with consent. */
+export interface AttemptEvent {
+  /** Milliseconds from the start of the attempt. */
+  t: number;
+  kind: string;
+  label: string;
+  ok: boolean;
+  value?: number | null;
+}
+
+export interface AttemptDetails {
+  source: "camera" | "file" | "manual" | "timer" | "gps";
+  quality: Quality | null;
+  events: AttemptEvent[];
+  metrics: Record<string, number | string | boolean | null>;
+}
+
+export interface Geo {
+  lat: number;
+  lon: number;
+  /** Metres. */
+  accuracy: number;
+  at: string;
+}
+
+export type MediaKind = "clip" | "still";
+
+/** Files live in IndexedDB on the phone. Cloud path stays null unless a later sync adapter uploads with consent. */
 export interface Media {
   id: string;
   attemptId: string;
   localRef: string;
   cloudPath: string | null;
   uploadedAt: string | null;
+  kind?: MediaKind;
+  mime?: string;
+  bytes?: number;
 }
 
 export interface Audit {
@@ -125,15 +160,7 @@ export interface Draft {
   feedback: string | null;
   modelVersion: string | null;
   durationMs: number | null;
-}
-
-export interface HeightCalibration {
-  referenceHeightCm: number;
-  referencePixelHeight: number;
-  referenceImageWidth: number;
-  referenceImageHeight: number;
-  feetLineFrac: number;
-  calibratedAt: string;
+  details?: AttemptDetails | null;
 }
 
 export interface Protocol {
