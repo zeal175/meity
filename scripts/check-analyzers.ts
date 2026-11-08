@@ -311,11 +311,19 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
 // ---------------------------------------------------------------- battery analyzers
 
 /** Runs a simulated capture the way the camera screen does: pipeline, precise frames on request. */
-function simulate(analyzer: Analyzer, sim: Sim, choose: (poses: Pose[]) => number = chooseLargest): Outcome {
+function simulate(
+  analyzer: Analyzer,
+  sim: Sim,
+  choose: (poses: Pose[]) => number = chooseLargest,
+  /** A slow phone: frames that arrive while the full model looks at one frame are lost. */
+  opts: { preciseCostMs?: number } = {},
+): Outcome {
   const pipeline = new AthletePipeline(choose);
   let started = false;
   let lastT = 0;
+  let busyUntil = -Infinity;
   for (const step of sim.steps) {
+    if (step.t < busyUntil) continue;
     if (!started && step.t >= sim.startT) {
       analyzer.start(sim.startT);
       started = true;
@@ -323,7 +331,9 @@ function simulate(analyzer: Analyzer, sim: Sim, choose: (poses: Pose[]) => numbe
     lastT = step.t;
     if (analyzer.finished) break;
     const tracked = step.poses.length ? pipeline.process(step.poses, step.t) : { athlete: null, raw: null, others: [], athleteId: null };
-    const precise = analyzer.needsPrecise?.(step.t) && step.precise ? step.precise() : null;
+    const wants = analyzer.needsPrecise?.(step.t) ?? false;
+    const precise = wants && step.precise ? step.precise() : null;
+    if (wants && opts.preciseCostMs) busyUntil = step.t + opts.preciseCostMs;
     analyzer.push({
       t: step.t,
       width: sim.width,
@@ -357,7 +367,8 @@ for (const stature of [152.3, 118]) {
   near(outcome, sim.expected, 0.6, `height ${stature}`);
 }
 
-// 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold.
+// 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold,
+// webcam jitter, a slow phone, a slow full model, and a hold shorter than 2 s.
 {
   const sim = simSitReach({ holdCm: 34, mask: true });
   const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
@@ -391,6 +402,33 @@ for (const stature of [152.3, 118]) {
   const sim = simSitReach({ holdCm: 30, creep: true });
   const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
   assert(outcome.validity === "recapture", `a steady creep has no 2 s hold, got ${outcome.validity} ${outcome.value}`);
+}
+// Each of these lost a real 2.6 s hold before the hold was timed instead of counted in frames.
+for (const [label, o, preciseCostMs] of [
+  // A hand held still on a webcam jitters by several pixels frame to frame.
+  ["webcam jitter", { noisePx: 8 }, 0],
+  // A slow phone delivers a few frames a second.
+  ["8 fps", { fps: 8, noisePx: 5 }, 0],
+  // The full model takes 300 ms per look, and the live frames behind it are lost.
+  ["slow full model", { mask: true, noisePx: 3 }, 300],
+] as const) {
+  for (const seed of [1, 2, 3]) {
+    const sim = simSitReach({ holdCm: 31, seed, ...o });
+    const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim, chooseLargest, { preciseCostMs });
+    assert(outcome.validity === "valid", `sit-reach ${label} seed ${seed}: ${outcome.validity} ${outcome.feedback}`);
+    near(outcome, 31, 1.2, `sit-reach ${label} seed ${seed}`);
+  }
+}
+{
+  // Held for 1.3 s and let go: the reach is shown, but it does not count.
+  const sim = simSitReach({ holdCm: 31, holdMs: 1300 });
+  const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
+  assert(
+    outcome.validity === "invalid" && outcome.invalidReason === "Furthest point not held for 2 seconds",
+    `a 1.3 s hold should not count, got ${outcome.validity} ${outcome.invalidReason}`,
+  );
+  near(outcome, 31, 1.2, "sit-reach short hold");
+  assert(outcome.feedback.startsWith("Reached 31") && outcome.feedback.includes("Hold the furthest point still for 2 seconds."), `short hold feedback: ${outcome.feedback}`);
 }
 
 // 17–20. Vertical jump: 60 fps, 30 fps with noise, a shuffle, heels up for the standing reach,

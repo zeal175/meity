@@ -749,6 +749,10 @@ export const HI: Record<string, string> = {
   "Furthest point held for {s} s, read from the hand landmarks.": "सबसे दूर का बिंदु {s} सेकंड रोका गया, हाथ के बिंदुओं से पढ़ा गया।",
   "The hands went further for a moment without holding it; only the held point counts.": "हाथ एक पल के लिए आगे गए पर रुके नहीं; केवल रोका गया बिंदु माना जाता है।",
   "Measure height first for a better fingertip estimate.": "उँगलियों के सिरे के बेहतर अनुमान के लिए पहले लंबाई मापें।",
+  "The fingertips could not be told apart from the feet.": "उँगलियों के सिरे पैरों से अलग नहीं दिखे।",
+  "Keep the palms flat on the tape with the fingers straight, and reach along the tape rather than holding the feet.": "हथेलियाँ टेप पर सपाट और उँगलियाँ सीधी रखें, और पैर पकड़ने के बजाय टेप के साथ आगे पहुँचें।",
+  "Reached {cm} cm but held it for {s} s.": "{cm} सेमी तक पहुँचे, पर केवल {s} सेकंड रोका।",
+  "Hold the furthest point still for 2 seconds.": "सबसे दूर के बिंदु पर 2 सेकंड स्थिर रुकें।",
 
   // ---------- Live analysis: vertical jump ----------
   "Reach up the wall, heels down, and hold still": "दीवार पर ऊपर पहुँचें, एड़ियाँ नीचे, और स्थिर रहें",
@@ -819,6 +823,8 @@ export const HI: Record<string, string> = {
   "The throw line or tape marks are missing. Tap them again.": "थ्रो रेखा या टेप के निशान नहीं मिले। उन पर फिर से टैप करें।",
   "The ball landed outside the picture. Move the phone back, or enter the distance by hand.": "गेंद तस्वीर के बाहर गिरी। फ़ोन पीछे करें, या दूरी हाथ से दर्ज करें।",
   "No throw was seen. Keep the athlete and the landing area in the picture.": "कोई थ्रो नहीं दिखा। खिलाड़ी और लैंडिंग क्षेत्र को तस्वीर में रखें।",
+  "The ball was lost before it landed. Move the phone back so the whole flight is in the picture, against a plain background if possible, or enter the distance by hand.":
+    "गेंद ज़मीन पर गिरने से पहले दिखनी बंद हो गई। फ़ोन पीछे करें ताकि पूरी उड़ान तस्वीर में रहे, हो सके तो सादी पृष्ठभूमि के सामने, या दूरी हाथ से दर्ज करें।",
   "The ball was not followed to the ground. Film against a plain background, or enter the distance by hand.":
     "गेंद को ज़मीन तक ट्रैक नहीं किया जा सका। सादी पृष्ठभूमि के सामने रिकॉर्ड करें, या दूरी हाथ से दर्ज करें।",
   "The landing was read too close to the line. Check the tape marks, or enter the distance by hand.": "लैंडिंग रेखा के बहुत पास पढ़ी गई। टेप के निशान जाँचें, या दूरी हाथ से दर्ज करें।",
@@ -842,6 +848,9 @@ export const HI: Record<string, string> = {
   "The runner was never still behind the line, so the first movement could not be timed.": "धावक रेखा के पीछे कभी स्थिर नहीं हुआ, इसलिए पहली हरकत का समय नहीं लिया जा सका।",
   "No start was seen.": "कोई शुरुआत नहीं दिखी।",
   "The runner left the picture before the finish line. Move the phone back.": "धावक फ़िनिश रेखा से पहले तस्वीर से बाहर चला गया। फ़ोन पीछे करें।",
+  "The camera moved. Put the phone on a stand and keep it still.": "कैमरा हिल गया। फ़ोन को स्टैंड पर रखें और स्थिर रखें।",
+  "The camera moved during the run, so the time cannot be trusted. Put the phone on a stand and keep it still.":
+    "दौड़ के दौरान कैमरा हिल गया, इसलिए समय भरोसेमंद नहीं है। फ़ोन को स्टैंड पर रखें और स्थिर रखें।",
   "The runner was lost before the finish line.": "फ़िनिश रेखा से पहले धावक नज़र से बाहर हो गया।",
   "The time is too short for 30 m. Check the line taps.": "30 मी के लिए समय बहुत कम है। रेखाओं के टैप जाँचें।",
   "Someone else was moving on the track; one runner at a time.": "ट्रैक पर कोई और भी हिल रहा था; एक बार में एक धावक।",

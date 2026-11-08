@@ -134,6 +134,8 @@ export function simSitReach(o: {
   mask?: boolean;
   /** The hands rest on the feet: the person mask runs on past the fingertips into the foot. */
   handsOnFeet?: boolean;
+  /** How long the furthest point is held (ms); 2600 by default. */
+  holdMs?: number;
 }): Sim {
   const W = 1280;
   const H = 720;
@@ -145,10 +147,11 @@ export function simSitReach(o: {
   const reach = (t: number): number => {
     const s = t / 1000;
     if (o.creep) return s < 1.5 ? 15 : Math.min(15 + (s - 1.5) * 1.5, 40) - (s > 12 ? (s - 12) * 6 : 0);
+    const back = 3.5 + (o.holdMs ?? 2600) / 1000;
     if (s < 1.5) return 15;
     if (s < 3.5) return 15 + (o.holdCm - 15) * smooth((s - 1.5) / 2);
-    if (s < 6.1) return o.holdCm + 0.2 * Math.sin(s * 7);
-    if (s < 7.1) return o.holdCm - (o.holdCm - 18) * smooth(s - 6.1);
+    if (s < back) return o.holdCm + 0.2 * Math.sin(s * 7);
+    if (s < back + 1) return o.holdCm - (o.holdCm - 18) * smooth(s - back);
     return 18;
   };
   const body = (t: number) => {

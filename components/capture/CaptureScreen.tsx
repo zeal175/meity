@@ -115,6 +115,8 @@ export function CaptureScreen({
   const engineRef = useRef<PoseEngine | null>(null);
   const preciseRef = useRef<PoseEngine | null>(null);
   const preciseBusyRef = useRef(false);
+  /** performance.now() before which no full-model look is made (plan.preciseShare). */
+  const preciseFreeAtRef = useRef(0);
   const pipelineRef = useRef<AthletePipeline | null>(null);
   const zoomRef = useRef<ZoomAssist | null>(null);
   const zoomEnginesRef = useRef<ZoomEngines | null>(null);
@@ -520,9 +522,15 @@ export function CaptureScreen({
         }
       }
       let precise: PreciseFrame | null = null;
-      if (analyzer.needsPrecise?.(tick.t)) {
+      if (performance.now() >= preciseFreeAtRef.current && analyzer.needsPrecise?.(tick.t)) {
         ensurePrecise();
+        const began = performance.now();
         precise = preciseLook(preciseRef.current, video, tick, tracked.athlete);
+        const share = plan.preciseShare;
+        if (precise && share && share > 0 && share < 1) {
+          const took = performance.now() - began;
+          preciseFreeAtRef.current = performance.now() + (took * (1 - share)) / share;
+        }
       }
       const tiltNow = tiltRef.current;
       analyzer.push({
@@ -1169,10 +1177,21 @@ function preciseLook(engine: PoseEngine | null, video: HTMLVideoElement, tick: F
       }
     });
   }
-  const rgba = g.getImageData(0, 0, tick.width, tick.height).data;
-  const grey = new Uint8ClampedArray(tick.width * tick.height);
-  for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
-  return { pose: result.poses[index] ?? null, mask: result.masks[index] ?? null, grey };
+  // The grey copy is made on first read: only the height test uses it. Read it during push,
+  // before the next look redraws the scratch canvas.
+  let greyCopy: Uint8ClampedArray | undefined;
+  return {
+    pose: result.poses[index] ?? null,
+    mask: result.masks[index] ?? null,
+    get grey() {
+      if (!greyCopy) {
+        const rgba = g.getImageData(0, 0, tick.width, tick.height).data;
+        greyCopy = new Uint8ClampedArray(tick.width * tick.height);
+        for (let i = 0, j = 0; i < greyCopy.length; i++, j += 4) greyCopy[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+      }
+      return greyCopy;
+    },
+  };
 }
 
 let scratch: HTMLCanvasElement | null = null;

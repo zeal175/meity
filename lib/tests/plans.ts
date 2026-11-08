@@ -50,6 +50,12 @@ export interface CapturePlan {
   maxMs: number;
   /** Loads the full model + person mask during setup for still-frame reads (height, reach, landing). */
   precise?: boolean;
+  /**
+   * Most of the time the full model may take (0–1). After a look that took N ms, the next one
+   * waits until the live model has had its share, so a slow phone still follows the attempt.
+   * Unset: no limit.
+   */
+  preciseShare?: number;
   /** Frames of history kept at low resolution so the decisive frame can be shown as evidence. */
   keyFrames?: number;
   /** Minimum time between kept frames: longer for tests whose decisive moment is seconds before the end. */
@@ -106,6 +112,8 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     fps: 30,
     maxMs: 30_000,
     precise: true,
+    // The 2 s hold is timed from the live frames; half the time stays with them.
+    preciseShare: 0.5,
     keyFrames: 24,
     keyFrameGapMs: 200,
     make: (ctx) => createSitReach({ calibration: ctx.calibration, heightCm: ctx.athlete.heightCm }),
