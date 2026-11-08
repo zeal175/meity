@@ -114,16 +114,14 @@ export function poseBudget(profile: DeviceProfile): PoseBudget {
 }
 
 export function cameraConstraints(
-  profile: DeviceProfile,
+  _profile: DeviceProfile,
   facingMode: "environment" | "user" = "environment",
 ): MediaStreamConstraints {
+  // Facing only — capping width/height made WebViews pick soft modes like 960×443.
   return {
     audio: false,
     video: {
       facingMode: { ideal: facingMode },
-      width: { ideal: profile.camera.width, max: profile.camera.width },
-      height: { ideal: profile.camera.height, max: profile.camera.height },
-      frameRate: { ideal: profile.camera.frameRate, max: profile.camera.frameRate },
     },
   };
 }

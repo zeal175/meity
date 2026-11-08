@@ -103,11 +103,6 @@ function Detail() {
           >
             {t("Report card")}
           </Link>
-          {allowed ? (
-            <Link className="btn btn-ghost" href={`/assess?athleteId=${encodeURIComponent(athlete.id)}`}>
-              {t("All tests")}
-            </Link>
-          ) : null}
           <button className="btn btn-ghost" type="button" onClick={() => setEditing((value) => !value)}>
             {editing ? t("Close edit") : t("Edit profile")}
           </button>

@@ -78,6 +78,8 @@ function Shell({
   const search = useSearchParams();
   const { t } = useI18n();
   const back = backTarget(path, search, assessments);
+  const base = normalizePath(path);
+  const hub = !back && (base === "/athletes" || base === "/queue" || base === "/privacy");
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
   const homeLabel = session.role === "coach" ? t("Athletes") : t("Profile");
 
@@ -103,24 +105,26 @@ function Shell({
         )
       }
     >
-      <header className="appbar">
-        {back ? (
-          <Link href={back} className="icon-btn" aria-label={t("Back")}>
-            <IconBack />
-          </Link>
-        ) : (
-          <Link href="/athletes" className="brand">
-            <Logo size={22} />
-            AthleteVision
-          </Link>
-        )}
-        <div className="appbar-end">
-          <ThemeSwitch />
-          <LanguageSwitch />
-          <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
-        </div>
-      </header>
-      <main className="screen">{children}</main>
+      {hub ? null : (
+        <header className="appbar">
+          {back ? (
+            <Link href={back} className="icon-btn" aria-label={t("Back")}>
+              <IconBack />
+            </Link>
+          ) : (
+            <Link href="/athletes" className="brand">
+              <Logo size={22} />
+              AthleteVision
+            </Link>
+          )}
+          <div className="appbar-end">
+            <ThemeSwitch />
+            <LanguageSwitch />
+            <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
+          </div>
+        </header>
+      )}
+      <main className={hub ? "screen screen-hub" : "screen"}>{children}</main>
     </Phone>
   );
 }

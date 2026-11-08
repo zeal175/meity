@@ -4,11 +4,11 @@ import { videoToScreen, type Fit } from "@/lib/vision/geometry";
 import { BONES, type Pose, type Vec } from "@/lib/vision/types";
 
 export const INK: Record<Ink, string> = {
-  good: "#4ade80",
-  warn: "#fbbf24",
+  good: "#ffae6a",
+  warn: "#f0b45a",
   bad: "#f87171",
   info: "#38bdf8",
-  guide: "rgba(255,255,255,0.8)",
+  guide: "rgba(245,240,235,0.85)",
 };
 
 /** Painter that maps video pixels onto the overlay canvas (CSS pixels × dpr). */

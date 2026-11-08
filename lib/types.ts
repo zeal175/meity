@@ -163,6 +163,16 @@ export interface Draft {
   details?: AttemptDetails | null;
 }
 
+/** Stored silhouette scale for the camera height estimate (local only). */
+export interface HeightCalibration {
+  referenceHeightCm: number;
+  referencePixelHeight: number;
+  referenceImageWidth: number;
+  referenceImageHeight: number;
+  feetLineFrac: number;
+  calibratedAt: string;
+}
+
 export interface Protocol {
   code: TestCode;
   name: string;

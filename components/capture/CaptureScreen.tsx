@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { walkthroughView } from "@/lib/capture/walkthrough";
 import { classifyDevice } from "@/lib/device";
 import { warmGeo } from "@/lib/geo";
 import { useT } from "@/lib/i18n";
@@ -10,8 +11,16 @@ import { emptyCalibration, formatReading, isComplete, type Calibration } from "@
 import type { CapturePlan, PlanContext } from "@/lib/tests/plans";
 import { recaptureOutcome, type Analyzer, type Check, type LiveView, type Outcome, type Painter, type PreciseFrame } from "@/lib/tests/types";
 import { beep, countdown, silence, TONES, unlockAudio, vibrate } from "@/lib/vision/audio";
-import { openCamera, startFrameLoop, stopStream, type FrameTick } from "@/lib/vision/frames";
-import { clamp, dist, fitContain, screenToVideo, type Fit } from "@/lib/vision/geometry";
+import {
+  addMicTrack,
+  attachStream,
+  layoutVideoCover,
+  openCamera,
+  startFrameLoop,
+  stopStream,
+  type FrameTick,
+} from "@/lib/vision/frames";
+import { clamp, dist, fitContain, fitCover, screenToVideo, type Fit } from "@/lib/vision/geometry";
 import { poseCentre } from "@/lib/vision/filters";
 import { MotionSensor, type MotionSample } from "@/lib/vision/motion";
 import { AthletePipeline } from "@/lib/vision/pipeline";
@@ -19,7 +28,6 @@ import { getPoseEngine, type PoseEngine } from "@/lib/vision/runtime";
 import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
 import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
-import { SetupDiagram } from "./Diagrams";
 import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
 
 export interface CaptureResult {
@@ -106,6 +114,12 @@ export function CaptureScreen({
   const [duration, setDuration] = useState(0);
   const [position, setPosition] = useState(0);
   const [fileNote, setFileNote] = useState("");
+  const [facing, setFacing] = useState<"environment" | "user">("environment");
+  const [switching, setSwitching] = useState(false);
+  /** Bumped on every flip so React mounts a fresh <video> — WebView keeps letterbox on a
+   *  video element that once had scaleX applied. */
+  const [cameraKey, setCameraKey] = useState(0);
+  const [fpsDismissed, setFpsDismissed] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -144,19 +158,32 @@ export function CaptureScreen({
   const portraitRef = useRef(false);
   const recorderRef = useRef<ClipRecorder | null>(null);
   const countdownRef = useRef<{ cancel: () => void } | null>(null);
+  const announceDoneRef = useRef<(() => void) | null>(null);
   const rateRef = useRef(0.5);
   const dropsRef = useRef<number[]>([]);
   const ringRef = useRef<RingFrame[]>([]);
   const ringIndexRef = useRef(0);
   const onTickRef = useRef<(tick: FrameTick) => void>(() => undefined);
   const tiltRef = useRef<Tilt>(NO_TILT);
+  const facingRef = useRef<"environment" | "user">("environment");
   const profileRef = useRef<ReturnType<typeof classifyDevice> | null>(null);
 
   contextRef.current = context;
   onResultRef.current = onResult;
   onCloseRef.current = onClose;
+  facingRef.current = facing;
   if (!profileRef.current) profileRef.current = classifyDevice();
   const profile = profileRef.current;
+
+  const liveCameraRequest = useCallback(
+    (nextFacing: "environment" | "user") => ({
+      // No width/height — let the phone keep its native camera mode.
+      audio: false as const,
+      orientation: plan.orientation,
+      facing: nextFacing,
+    }),
+    [plan.orientation],
+  );
 
   const currentStep = steps[stepIndex] ?? null;
   const calibrated = isComplete(steps, calibration);
@@ -178,6 +205,26 @@ export function CaptureScreen({
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // Phone hold direction from the viewport — not the camera buffer. Many phones hand back a
+  // landscape stream while the UI is upright; using frame size falsely warned on Height.
+  useEffect(() => {
+    if (!mounted) return;
+    const read = () => {
+      const next = window.innerHeight >= window.innerWidth;
+      if (next !== portraitRef.current) {
+        portraitRef.current = next;
+        setPortrait(next);
+      }
+    };
+    read();
+    window.addEventListener("resize", read);
+    window.addEventListener("orientationchange", read);
+    return () => {
+      window.removeEventListener("resize", read);
+      window.removeEventListener("orientationchange", read);
+    };
+  }, [mounted]);
 
   // ---------- analyzer: one per attempt, built from the current calibration ----------
   const buildAnalyzer = useCallback(() => {
@@ -223,21 +270,30 @@ export function CaptureScreen({
           setMeta(`${video.videoWidth}×${video.videoHeight}`);
           if (short < 700) setFileNote(t("This video is below 720p, so the result may be less exact."));
         } else {
-          const opened = await openCamera({
-            width: profile.tier === "low" ? 960 : 1280,
-            height: profile.tier === "low" ? 540 : 720,
-            frameRate: plan.fps,
-            audio: recordClip,
-          });
+          // Same live path for every AI test (height included): video-only preview, orientation from the plan.
+          const opened = await openCamera(liveCameraRequest("environment"));
           if (cancelled) {
             stopStream(opened.stream);
             return;
           }
           streamRef.current = opened.stream;
-          video.srcObject = opened.stream;
-          video.muted = true;
-          await video.play();
-          setMeta(`${opened.width}×${opened.height} · ${Math.round(opened.frameRate || plan.fps)} fps`);
+          facingRef.current = "environment";
+          setFacing("environment");
+          const box = boxRef.current;
+          await attachStream(video, opened.stream, "cover", {
+            boxW: box.w || undefined,
+            boxH: box.h || undefined,
+          });
+          if (cancelled) return;
+          const shownW = video.videoWidth || opened.width;
+          const shownH = video.videoHeight || opened.height;
+          setMeta(`${shownW}×${shownH} · ${Math.round(opened.frameRate || plan.fps)} fps · ${t("Rear")}`);
+          refit();
+          draw();
+          requestAnimationFrame(() => {
+            refit();
+            draw();
+          });
         }
         releaseWake = await keepAwake();
         if (cancelled) {
@@ -329,10 +385,13 @@ export function CaptureScreen({
       });
   }, [profile.preferCpu]);
 
-  // Tests that read still frames with the full model load it while the coach sets up.
+  // Full model + mask (height, reach, landing): wait until the live preview is up. Starting the
+  // GPU graph in the same beat as getUserMedia has blanked the camera on some WebViews.
   useEffect(() => {
-    if (plan.precise) ensurePrecise();
-  }, [plan.precise, ensurePrecise]);
+    if (!plan.precise) return;
+    if (stage === "opening" || stage === "error") return;
+    ensurePrecise();
+  }, [plan.precise, ensurePrecise, stage]);
 
   // ---------- phone tilt ----------
   useEffect(() => {
@@ -364,9 +423,16 @@ export function CaptureScreen({
     const video = videoRef.current;
     const box = boxRef.current;
     if (!video || !video.videoWidth || !box.w) return;
-    fitRef.current = fitContain(video.videoWidth, video.videoHeight, box.w, box.h);
+    // Live camera fills the stage (cover). Uploaded clips stay contain so the whole frame is visible.
+    fitRef.current =
+      source === "camera"
+        ? fitCover(video.videoWidth, video.videoHeight, box.w, box.h)
+        : fitContain(video.videoWidth, video.videoHeight, box.w, box.h);
     fitSrcRef.current = { w: video.videoWidth, h: video.videoHeight };
-  }, []);
+    if (source === "camera") {
+      layoutVideoCover(video, box.w, box.h);
+    }
+  }, [source]);
 
   useEffect(() => {
     const stageEl = stageRef.current;
@@ -456,12 +522,6 @@ export function CaptureScreen({
       if (BUSY.has(stageStateRef.current)) cancelRun(t("The phone was turned during the attempt. Mark the setup again and restart."));
       if (steps.length && stageStateRef.current === "ready") go("calibrate");
     }
-    const isPortrait = tick.height > tick.width;
-    if (isPortrait !== portraitRef.current) {
-      portraitRef.current = isPortrait;
-      setPortrait(isPortrait);
-    }
-
     const now = performance.now();
     const frames = framesRef.current;
     frames.push(now);
@@ -651,13 +711,92 @@ export function CaptureScreen({
     [],
   );
 
+  /** Same camera for every test: swap front/rear without leaving CaptureScreen. */
+  async function flipCamera() {
+    if (source !== "camera" || switching) return;
+    const stageNow = stageStateRef.current;
+    if (stageNow === "opening" || stageNow === "error" || BUSY.has(stageNow)) return;
+    const next = facing === "environment" ? "user" : "environment";
+    setSwitching(true);
+    setNotice("");
+    try {
+      const opened = await openCamera(liveCameraRequest(next));
+      const previous = streamRef.current;
+      streamRef.current = opened.stream;
+      stopStream(previous);
+      facingRef.current = next;
+      setFacing(next);
+      // Remount <video> before attach — reusing an element that was mirrored leaves letterbox.
+      setCameraKey((key) => key + 1);
+      // Wall / tape marks are in the previous camera's pixels; ask for a fresh set-up when needed.
+      if (steps.length) {
+        setStepIndex(0);
+        setLineStart(null);
+        setNotice(t("Camera switched. Mark the setup again."));
+        if (stageNow === "ready" || stageNow === "calibrate") go("calibrate");
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
+      setSwitching(false);
+    }
+  }
+
+  // After a flip remounts <video>, attach the pending stream to the fresh element.
+  useEffect(() => {
+    if (cameraKey === 0 || source !== "camera") return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (!video || !stream) {
+      setSwitching(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const box = boxRef.current;
+        await attachStream(video, stream, "cover", {
+          boxW: box.w || undefined,
+          boxH: box.h || undefined,
+        });
+        if (cancelled) return;
+        const shownW = video.videoWidth || 0;
+        const shownH = video.videoHeight || 0;
+        if (shownW && shownH) {
+          setCal(emptyCalibration(shownW, shownH));
+          setMeta(
+            `${shownW}×${shownH} · ${Math.round(plan.fps)} fps · ${facingRef.current === "user" ? t("Front") : t("Rear")}`,
+          );
+        }
+        refit();
+        draw();
+        requestAnimationFrame(() => {
+          if (cancelled) return;
+          refit();
+          draw();
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setNotice(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
+        }
+      } finally {
+        if (!cancelled) setSwitching(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraKey, source, plan.fps, refit, draw, setCal, t]);
+
   // ---------- calibration taps ----------
   function pointToVideo(clientX: number, clientY: number): Vec | null {
     const stageEl = stageRef.current;
     const video = videoRef.current;
     if (!stageEl || !video || !video.videoWidth || !fitRef.current.w) return null;
     const rect = stageEl.getBoundingClientRect();
-    const p = screenToVideo({ x: clientX - rect.left, y: clientY - rect.top }, fitRef.current);
+    // Front camera preview is CSS-mirrored; undo that so taps hit the real video pixels.
+    let x = clientX - rect.left;
+    if (facingRef.current === "user") x = rect.width - x;
+    const p = screenToVideo({ x, y: clientY - rect.top }, fitRef.current);
     if (p.x < 0 || p.y < 0 || p.x > video.videoWidth || p.y > video.videoHeight) return null;
     return p;
   }
@@ -698,6 +837,12 @@ export function CaptureScreen({
 
   function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (stageStateRef.current !== "calibrate" || !currentStep) return;
+    // Phone is the wrong way: the orient card is up; ignore mark taps until they rotate.
+    const holdWrong =
+      source === "camera" &&
+      ((plan.orientation === "landscape" && portraitRef.current) ||
+        (plan.orientation === "portrait" && !portraitRef.current));
+    if (holdWrong) return;
     (event.target as Element).setPointerCapture?.(event.pointerId);
     setLoupe({ x: event.clientX, y: event.clientY });
     requestAnimationFrame(() => drawLoupe(event.clientX, event.clientY));
@@ -834,12 +979,24 @@ export function CaptureScreen({
     }
 
     if (recordClip && streamRef.current) {
+      await addMicTrack(streamRef.current);
       recorderRef.current = startClip(streamRef.current);
       setRecording(!!recorderRef.current);
       if (recorderRef.current && announcement) {
         go("announce");
-        await new Promise((resolve) => window.setTimeout(resolve, ANNOUNCE_MS));
-        if (stageStateRef.current !== "announce") return;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            announceDoneRef.current = null;
+            window.clearTimeout(timer);
+            resolve();
+          };
+          announceDoneRef.current = finish;
+          const timer = window.setTimeout(finish, ANNOUNCE_MS);
+        });
+        if (finishingRef.current || stageStateRef.current === "ready" || stageStateRef.current === "setup") return;
       }
     }
 
@@ -862,6 +1019,10 @@ export function CaptureScreen({
     }
   }
 
+  function skipAnnounce() {
+    announceDoneRef.current?.();
+  }
+
   if (!mounted) return null;
 
   // ---------- view ----------
@@ -882,13 +1043,27 @@ export function CaptureScreen({
     { id: "light", label: light != null && light <= 45 ? "Too dark" : light != null && light >= 230 ? "Too bright" : "Light", ok: lightOk },
     ...(plan.pose ? [{ id: "speed", label: fps ? "{fps} fps" : "Speed", params: { fps }, ok: speedOk }] : []),
   ];
-  const wrongWay = source === "camera" && plan.orientation === "landscape" && portrait;
+  const wrongWay =
+    source === "camera" &&
+    ((plan.orientation === "landscape" && portrait) || (plan.orientation === "portrait" && !portrait));
   const running = stage === "running" || stage === "countdown" || stage === "announce";
   const analyzerReady = analyzerVersion >= 0 && !!analyzerRef.current;
-  const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady;
+  const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady && !wrongWay;
+  const canFlip =
+    source === "camera" && !switching && stage !== "opening" && stage !== "error" && stage !== "finishing" && !running;
   const promptStep = stage === "calibrate" ? currentStep : null;
   const showReadout = !!view && (stage === "ready" || stage === "running" || stage === "finishing");
   const lowFps = speedOk === false && (stage === "ready" || stage === "running");
+  const guide = walkthroughView({
+    stage,
+    wrongWay,
+    hasCalibrationSteps: steps.length > 0,
+    calibrated,
+    source,
+    lowFps: lowFps && !fpsDismissed,
+    hasNotice: !!notice,
+    orientation: plan.orientation,
+  });
 
   let underLabel = "";
   if (modelState === "loading") underLabel = t("Loading pose model…");
@@ -904,15 +1079,26 @@ export function CaptureScreen({
       aria-label={`${title} · ${t("camera")}`}
     >
       <div
-        className={`capture-stage${stage === "calibrate" ? " is-marking" : ""}`}
+        className={`capture-stage${source === "camera" ? " is-live" : ""}${stage === "calibrate" ? " is-marking" : ""}${facing === "user" ? " is-mirrored" : ""}`}
         ref={stageRef}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => setLoupe(null)}
       >
-        <video ref={videoRef} playsInline muted autoPlay={!file} />
-        <canvas ref={overlayRef} className="capture-overlay" aria-hidden="true" />
+        <div className="capture-media">
+          <div className="capture-mirror">
+            <video
+              key={cameraKey}
+              ref={videoRef}
+              playsInline
+              muted
+              autoPlay={!file}
+              disablePictureInPicture
+            />
+          </div>
+          <canvas ref={overlayRef} className="capture-overlay" aria-hidden="true" />
+        </div>
       </div>
       {loupe ? (
         <canvas
@@ -941,10 +1127,38 @@ export function CaptureScreen({
             {engine ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}` : ""}
           </span>
         </div>
+        {source === "camera" ? (
+          <button
+            className="cam-flip"
+            type="button"
+            disabled={!canFlip}
+            onClick={() => void flipCamera()}
+            aria-label={facing === "environment" ? t("Switch to front camera") : t("Switch to rear camera")}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M7 7h7.5a4.5 4.5 0 0 1 0 9H9"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path d="M9 4.5L7 7l2 2.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              <path
+                d="M17 17H9.5a4.5 4.5 0 0 1 0-9H15"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path d="M15 19.5L17 17l-2-2.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        ) : null}
         {recording ? <span className="rec-dot">{t("REC")}</span> : null}
       </header>
 
-      {stage !== "setup" && stage !== "opening" && stage !== "error" && stage !== "finishing" ? (
+      {guide.showChips ? (
         <ul className="capture-chips" aria-label={t("Readiness")}>
           {chips.map((chip) => (
             <li key={chip.id} className={chip.ok == null ? "" : chip.ok ? "is-ok" : "is-bad"}>
@@ -954,10 +1168,16 @@ export function CaptureScreen({
         </ul>
       ) : null}
 
-      {wrongWay && stage !== "error" ? <p className="capture-banner">{t("Turn the phone sideways for this test.")}</p> : null}
-      {!wrongWay && lowFps ? <p className="capture-banner is-soft">{t("This phone is running slowly. Close other apps or use a better-lit spot.")}</p> : null}
+      {guide.showFpsHint ? (
+        <div className="capture-banner is-soft capture-banner-action" role="status">
+          <p>{t("This phone is running slowly. Close other apps or use a better-lit spot.")}</p>
+          <button className="cam-text" type="button" onClick={() => setFpsDismissed(true)}>
+            {t("Dismiss")}
+          </button>
+        </div>
+      ) : null}
 
-      {showReadout && view ? (
+      {showReadout && view && !guide.showOrientBlock ? (
         <div className="capture-readout" aria-live="polite">
           <b>{view.primary}</b>
           {view.unit ? <i>{t(view.unit)}</i> : null}
@@ -983,9 +1203,16 @@ export function CaptureScreen({
         </p>
       ) : null}
 
-      {notice && (stage === "ready" || stage === "calibrate") ? <p className="capture-cue tone-warn">{notice}</p> : null}
+      {guide.showNotice ? (
+        <div className="capture-banner is-soft capture-banner-action" role="status">
+          <p>{notice}</p>
+          <button className="cam-text" type="button" onClick={() => setNotice("")}>
+            {t("Dismiss")}
+          </button>
+        </div>
+      ) : null}
 
-      {stage === "announce" ? (
+      {guide.showAnnounce ? (
         <div className="capture-card capture-announce" role="status">
           <p className="capture-card-kicker">{t("Recording")}</p>
           <p className="capture-card-title">{t("Say this out loud")}</p>
@@ -993,15 +1220,21 @@ export function CaptureScreen({
           <span className="capture-progress" aria-hidden="true">
             <span style={{ animationDuration: `${ANNOUNCE_MS}ms` }} />
           </span>
+          <div className="capture-actions">
+            <button className="cam-text" type="button" onClick={skipAnnounce}>
+              {t("Skip")}
+            </button>
+          </div>
         </div>
       ) : null}
 
       {stage === "opening" ? <p className="capture-status">{source === "file" ? t("Opening the video…") : t("Opening the camera…")}</p> : null}
 
-      {stage === "error" ? (
+      {guide.showError ? (
         <div className="capture-card" role="alert">
+          <p className="capture-card-kicker">{t("Something went wrong")}</p>
           <p className="capture-card-title">{source === "file" ? t("Video unavailable") : t("Camera unavailable")}</p>
-          <p>{error}</p>
+          <p className="capture-hint">{error}</p>
           <div className="capture-actions">
             <button className="cam-primary" type="button" onClick={onClose}>
               {t("Close")}
@@ -1010,19 +1243,38 @@ export function CaptureScreen({
         </div>
       ) : null}
 
-      {stage === "setup" ? (
-        <div className="capture-card capture-setup">
-          <p className="capture-card-kicker">{t("Set up")}</p>
-          <SetupDiagram kind={plan.diagram} />
+      {guide.showOrientBlock ? (
+        <div className="capture-card capture-card-mini capture-orient" role="alertdialog" aria-labelledby="capture-orient-title">
+          <p className="capture-card-title" id="capture-orient-title">
+            {plan.orientation === "portrait"
+              ? t("Hold the phone upright for this test.")
+              : t("Turn the phone sideways for this test.")}
+          </p>
+          <div className="capture-actions">
+            <button className="cam-text" type="button" onClick={onClose}>
+              {t("Close")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {guide.showSetup ? (
+        <div className="capture-card capture-card-mini capture-setup">
+          <div className="capture-calibrate-head">
+            <p className="capture-card-kicker">{t("Set up")}</p>
+            <button className="cam-mini" type="button" onClick={onClose} aria-label={t("Close camera")}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M7 7l10 10M17 7L7 17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
           <p className="capture-card-title">{t(plan.placement)}</p>
-          <ol>
-            {plan.setup.map((line) => (
-              <li key={line}>{t(line)}</li>
-            ))}
-          </ol>
           {fileNote ? <p className="capture-warn">{fileNote}</p> : null}
           {modelState === "failed" ? <p className="capture-warn">{t("The pose model did not load on this phone. Close and enter the result by hand.")}</p> : null}
           <div className="capture-actions">
+            <button className="cam-text" type="button" onClick={onClose}>
+              {t("Close")}
+            </button>
             <button className="cam-primary" type="button" onClick={() => void openSetup()}>
               {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
             </button>
@@ -1030,34 +1282,38 @@ export function CaptureScreen({
         </div>
       ) : null}
 
-      {promptStep ? (
-        <div className={`capture-card capture-calibrate${cardTop ? " is-top" : ""}`}>
+      {guide.showCalibrate && promptStep ? (
+        <div className={`capture-card capture-card-mini capture-calibrate${cardTop ? " is-top" : ""}`}>
           <div className="capture-calibrate-head">
-            <p className="capture-card-kicker">{t("Step {n} of {total}", { n: stepIndex + 1, total: steps.length })}</p>
+            <p className="capture-card-title capture-step-line">
+              <span className="capture-card-kicker">
+                {t("{n}/{total}", { n: stepIndex + 1, total: steps.length })}
+              </span>
+              {t(promptStep.prompt)}
+              {promptStep.kind === "line" ? ` · ${lineStart ? t("tap the far end") : t("tap the near end")}` : ""}
+            </p>
             <button className="cam-mini" type="button" onClick={() => setCardTop((v) => !v)} aria-label={t("Move this card")}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 4v16M7 9l5-5 5 5M7 15l5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
           </div>
-          <p className="capture-card-title">
-            {t(promptStep.prompt)}
-            {promptStep.kind === "line" ? ` · ${lineStart ? t("tap the far end") : t("tap the near end")}` : ""}
-          </p>
           {promptStep.kind === "mark" && promptStep.editable ? (
-            <label className="capture-value">
-              <span>{t("Reading at this mark")}</span>
+            <label className="capture-value capture-value-mini">
               <input
                 inputMode="decimal"
                 enterKeyHint="done"
                 value={values[promptStep.id] ?? ""}
                 onChange={(event) => setValues((current) => ({ ...current, [promptStep.id]: event.target.value }))}
+                aria-label={t("Reading at this mark")}
               />
               <span>{promptStep.unit ?? "cm"}</span>
             </label>
           ) : null}
-          <p className="capture-hint">{t("Touch and hold to zoom, lift to place.")}</p>
           <div className="capture-actions">
+            <button className="cam-text" type="button" onClick={() => go("setup")}>
+              {t("Back")}
+            </button>
             <button
               className="cam-text"
               type="button"
@@ -1095,7 +1351,7 @@ export function CaptureScreen({
       ) : null}
 
       <footer className="capture-bottom">
-        {stage === "ready" ? (
+        {guide.showReadyChrome ? (
           <>
             {steps.length ? (
               <button className="cam-text" type="button" onClick={recalibrate}>
@@ -1107,9 +1363,15 @@ export function CaptureScreen({
             <button className="cam-shutter" type="button" disabled={!canStart} onClick={() => void begin()} aria-label={t("Start")}>
               <span />
             </button>
-            <span className="capture-under">{underLabel}</span>
+            <span className="capture-under">
+              {wrongWay
+                ? plan.orientation === "portrait"
+                  ? t("Hold the phone upright for this test.")
+                  : t("Turn the phone sideways for this test.")
+                : underLabel}
+            </span>
           </>
-        ) : running ? (
+        ) : guide.showRunningChrome || stage === "announce" ? (
           <>
             <button className="cam-text" type="button" onClick={() => cancelRun()}>
               {t("Cancel")}

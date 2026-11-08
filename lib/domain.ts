@@ -1,7 +1,62 @@
-import type { AgeGroup, Attempt, DB, Method, Protocol, Sex, TestCode } from "./types";
+import type { AgeGroup, Attempt, DB, HeightCalibration, Method, Protocol, Sex, TestCode } from "./types";
 
 /** Below this capture-quality score the review asks for a retake. */
 export const CONFIDENCE_THRESHOLD = 60;
+export const HEIGHT_CALIBRATION_STORAGE_KEY = "athletevision.height_calibration";
+
+export function isValidHeightCalibration(value: unknown): value is HeightCalibration {
+  if (!value || typeof value !== "object") return false;
+  const calibration = value as Partial<HeightCalibration>;
+  return (
+    typeof calibration.referenceHeightCm === "number" &&
+    Number.isFinite(calibration.referenceHeightCm) &&
+    calibration.referenceHeightCm >= 50 &&
+    calibration.referenceHeightCm <= 250 &&
+    typeof calibration.referencePixelHeight === "number" &&
+    Number.isFinite(calibration.referencePixelHeight) &&
+    calibration.referencePixelHeight > 50 &&
+    typeof calibration.referenceImageWidth === "number" &&
+    Number.isFinite(calibration.referenceImageWidth) &&
+    calibration.referenceImageWidth > 0 &&
+    typeof calibration.referenceImageHeight === "number" &&
+    Number.isFinite(calibration.referenceImageHeight) &&
+    calibration.referenceImageHeight > 0 &&
+    typeof calibration.feetLineFrac === "number" &&
+    Number.isFinite(calibration.feetLineFrac) &&
+    calibration.feetLineFrac >= 0 &&
+    calibration.feetLineFrac <= 1 &&
+    typeof calibration.calibratedAt === "string" &&
+    calibration.calibratedAt.length > 0
+  );
+}
+
+export function getHeightCalibration(): HeightCalibration | null {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be loaded in a browser.");
+  }
+  const raw = window.localStorage.getItem(HEIGHT_CALIBRATION_STORAGE_KEY);
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Saved height calibration is unreadable. Recalibrate before measuring.");
+  }
+  if (!isValidHeightCalibration(parsed)) {
+    throw new Error("Saved height calibration is invalid. Recalibrate before measuring.");
+  }
+  return parsed;
+}
+
+export function saveHeightCalibration(calibration: HeightCalibration): void {
+  if (typeof window === "undefined") {
+    throw new Error("Height calibration can only be saved in a browser.");
+  }
+  if (!isValidHeightCalibration(calibration)) {
+    throw new Error("The height calibration values are invalid.");
+  }
+  window.localStorage.setItem(HEIGHT_CALIBRATION_STORAGE_KEY, JSON.stringify(calibration));
+}
 
 /**
  * The ten SAI Talent Hunt (KHOJ) fitness tests. Wording, units, attempts and scoring follow the

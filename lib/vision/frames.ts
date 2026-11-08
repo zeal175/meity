@@ -108,11 +108,14 @@ export function startFrameLoop(
 }
 
 export interface CameraRequest {
-  width: number;
-  height: number;
-  frameRate: number;
+  /** Soft hint only — never forced. Prefer leaving unset so the phone keeps its native mode. */
+  width?: number;
+  height?: number;
+  frameRate?: number;
   audio?: boolean;
   facing?: "environment" | "user";
+  /** Kept for callers; no longer used to force aspect (that produced broken modes like 960×443). */
+  orientation?: "portrait" | "landscape";
 }
 
 export interface OpenCamera {
@@ -123,35 +126,43 @@ export interface OpenCamera {
   label: string;
 }
 
-/** Opens the back camera, stepping down the request if the phone refuses it. */
+/**
+ * Opens the phone camera on its native resolution.
+ * Forced width/height/aspect used to negotiate broken modes (e.g. 960×443) that looked
+ * zoomed and soft. Facing is enough; the preview covers whatever buffer the phone returns.
+ * Video-only by default — mic + camera together has blacked out some WebViews.
+ * Call {@link addMicTrack} later if the attempt clip needs sound.
+ */
 export async function openCamera(request: CameraRequest): Promise<OpenCamera> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     throw new Error("This browser cannot open the camera.");
   }
   const facing = request.facing ?? "environment";
-  // Ask for the long side only; the phone picks the matching short side for its orientation.
+  const audio = request.audio ?? false;
+  // Native first. Soft high-res ideals only as later fallbacks — never aspectRatio / max caps.
+  // Prefer ideal over exact — exact can lock some phones onto a low-res mode (e.g. 480×640).
   const tries: MediaStreamConstraints[] = [
-    {
-      audio: request.audio ?? false,
+    { audio, video: { facingMode: { ideal: facing } } },
+    { audio: false, video: { facingMode: { ideal: facing } } },
+    { audio: false, video: true },
+  ];
+  if (request.width && request.height) {
+    tries.splice(1, 0, {
+      audio: false,
       video: {
         facingMode: { ideal: facing },
         width: { ideal: request.width },
         height: { ideal: request.height },
-        frameRate: { ideal: request.frameRate, max: Math.max(request.frameRate, 30) },
+        ...(request.frameRate ? { frameRate: { ideal: request.frameRate } } : {}),
       },
-    },
-    {
-      audio: request.audio ?? false,
-      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
-    },
-    { audio: false, video: { facingMode: { ideal: facing } } },
-    { audio: false, video: true },
-  ];
+    });
+  }
   let lastError: unknown = null;
   for (const constraints of tries) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       const track = stream.getVideoTracks()[0];
+      await resetTrackZoom(stream);
       const settings = track?.getSettings?.() ?? {};
       return {
         stream,
@@ -163,7 +174,8 @@ export async function openCamera(request: CameraRequest): Promise<OpenCamera> {
     } catch (error) {
       lastError = error;
       const name = (error as { name?: string })?.name;
-      if (name === "NotAllowedError" || name === "SecurityError") break;
+      if ((name === "NotAllowedError" || name === "SecurityError") && !audio) break;
+      if ((name === "NotAllowedError" || name === "SecurityError") && audio) continue;
     }
   }
   const name = (lastError as { name?: string })?.name;
@@ -173,6 +185,179 @@ export async function openCamera(request: CameraRequest): Promise<OpenCamera> {
   if (name === "NotFoundError") throw new Error("No camera was found on this device.");
   if (name === "NotReadableError") throw new Error("The camera is busy in another app. Close it and try again.");
   throw new Error("The camera could not be opened.");
+}
+
+/**
+ * Size the live <video> to cover a box with explicit pixel geometry.
+ * Never apply scaleX/transform here — on WebKit/Android WebView, transforming the
+ * <video> once permanently breaks sizing for that element (cold start fine; after
+ * front flip, letterbox sticks for the whole session). Mirror via a wrapper instead.
+ */
+export function layoutVideoCover(video: HTMLVideoElement, boxW: number, boxH: number): void {
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
+  if (!boxW || !boxH || !srcW || !srcH) return;
+  const scale = Math.max(boxW / srcW, boxH / srcH);
+  const w = Math.ceil(srcW * scale);
+  const h = Math.ceil(srcH * scale);
+  const left = Math.round((boxW - w) / 2);
+  const top = Math.round((boxH - h) / 2);
+  video.style.position = "absolute";
+  video.style.inset = "auto";
+  video.style.right = "auto";
+  video.style.bottom = "auto";
+  video.style.width = `${w}px`;
+  video.style.height = `${h}px`;
+  video.style.minWidth = "0";
+  video.style.minHeight = "0";
+  video.style.maxWidth = "none";
+  video.style.maxHeight = "none";
+  video.style.left = `${left}px`;
+  video.style.top = `${top}px`;
+  video.style.objectFit = "cover";
+  // Clear any leftover mirror transform from older builds / flip paths.
+  video.style.transform = "none";
+  video.style.setProperty("-webkit-transform", "none");
+  video.style.removeProperty("transform-origin");
+}
+
+/** @deprecated Use layoutVideoCover with the stage size once metadata is ready. */
+export function applyLiveVideoFill(video: HTMLVideoElement): void {
+  const parent = video.parentElement;
+  const boxW = parent?.clientWidth ?? 0;
+  const boxH = parent?.clientHeight ?? 0;
+  layoutVideoCover(video, boxW, boxH);
+}
+
+/** Prefer the widest native FOV when the phone reports a zoom capability. */
+export async function resetTrackZoom(stream: MediaStream): Promise<void> {
+  const track = stream.getVideoTracks()[0];
+  if (!track) return;
+  try {
+    const caps = track.getCapabilities?.() as (MediaTrackCapabilities & { zoom?: { min: number; max: number } }) | undefined;
+    if (!caps?.zoom) return;
+    await track.applyConstraints({ advanced: [{ zoom: caps.zoom.min } as MediaTrackConstraintSet] });
+  } catch {
+    // Capability present but not writable on this WebView — leave the stream as opened.
+  }
+}
+
+/** Wait until this stream's frame size is known (must run after every srcObject swap). */
+async function waitForVideoSize(video: HTMLVideoElement, previousW = 0, previousH = 0): Promise<void> {
+  const started = performance.now();
+  const ready = () => {
+    if (video.videoWidth <= 0 || video.videoHeight <= 0) return false;
+    // First open: any size. After a flip: prefer a new size, but accept same size after a short beat
+    // (some phones report identical buffers for front and rear).
+    if (previousW === 0 || previousH === 0) return true;
+    if (video.videoWidth !== previousW || video.videoHeight !== previousH) return true;
+    return performance.now() - started > 120;
+  };
+
+  if (ready()) return;
+
+  await new Promise<void>((resolve, reject) => {
+    const done = () => {
+      cleanup();
+      resolve();
+    };
+    const fail = () => {
+      cleanup();
+      reject(new Error("The camera preview could not start."));
+    };
+    const onMeta = () => {
+      if (ready()) done();
+    };
+    const tick = () => {
+      if (ready() || performance.now() - started > 2500) {
+        done();
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    const cleanup = () => {
+      video.removeEventListener("loadedmetadata", onMeta);
+      video.removeEventListener("resize", onMeta);
+      video.removeEventListener("playing", onMeta);
+      video.removeEventListener("error", fail);
+      cancelAnimationFrame(raf);
+    };
+    let raf = 0;
+    video.addEventListener("loadedmetadata", onMeta);
+    video.addEventListener("resize", onMeta);
+    video.addEventListener("playing", onMeta);
+    video.addEventListener("error", fail, { once: true });
+    raf = requestAnimationFrame(tick);
+  });
+}
+
+/** Hooks a live stream onto a video element and waits until a frame is actually painting. */
+export async function attachStream(
+  video: HTMLVideoElement,
+  stream: MediaStream,
+  /** Live camera fills the stage; file review keeps the whole frame visible. */
+  fit: "cover" | "contain" = "cover",
+  options: { boxW?: number; boxH?: number } = {},
+): Promise<void> {
+  video.setAttribute("playsinline", "true");
+  video.setAttribute("webkit-playsinline", "true");
+  video.muted = true;
+  video.playsInline = true;
+  // Capture size before swap — front/rear often differ; skipping metadata wait reused the old ratio.
+  const previousW = video.videoWidth;
+  const previousH = video.videoHeight;
+  if (fit === "contain") {
+    video.style.inset = "0";
+    video.style.width = "100%";
+    video.style.height = "100%";
+    video.style.minWidth = "";
+    video.style.minHeight = "";
+    video.style.left = "";
+    video.style.top = "";
+    video.style.objectFit = "contain";
+    video.style.transform = "none";
+    video.style.setProperty("-webkit-transform", "none");
+  } else {
+    video.style.position = "absolute";
+    video.style.inset = "0";
+    video.style.width = "100%";
+    video.style.height = "100%";
+    video.style.objectFit = "cover";
+    video.style.transform = "none";
+    video.style.setProperty("-webkit-transform", "none");
+  }
+  video.srcObject = stream;
+  // Always wait — readyState stays ≥1 across flips, so the old "if < 1" guard skipped the new size.
+  await waitForVideoSize(video, previousW, previousH);
+  try {
+    await video.play();
+  } catch {
+    // Autoplay policies: muted + playsInline usually works; a second try after a tick helps WebViews.
+    await new Promise((r) => window.setTimeout(r, 50));
+    await video.play();
+  }
+  if (!video.videoWidth) await waitForVideoSize(video, 0, 0);
+  if (fit === "cover") {
+    const parent = video.parentElement;
+    const boxW = options.boxW ?? parent?.clientWidth ?? 0;
+    const boxH = options.boxH ?? parent?.clientHeight ?? 0;
+    layoutVideoCover(video, boxW, boxH);
+  } else {
+    video.style.objectFit = "contain";
+  }
+}
+
+/** Adds a microphone track for clip recording. Leaves the preview alone if the mic is denied. */
+export async function addMicTrack(stream: MediaStream): Promise<boolean> {
+  if (stream.getAudioTracks().some((track) => track.readyState === "live")) return true;
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return false;
+  try {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    for (const track of mic.getAudioTracks()) stream.addTrack(track);
+    return stream.getAudioTracks().length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export function stopStream(stream: MediaStream | null | undefined): void {

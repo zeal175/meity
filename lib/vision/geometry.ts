@@ -168,6 +168,15 @@ export function fitContain(srcW: number, srcH: number, boxW: number, boxH: numbe
   return { scale: s, ox: (boxW - w) / 2, oy: (boxH - h) / 2, w, h };
 }
 
+/** Matches CSS `object-fit: cover` — fills the stage; edges of the source may be cropped. */
+export function fitCover(srcW: number, srcH: number, boxW: number, boxH: number): Fit {
+  if (srcW <= 0 || srcH <= 0 || boxW <= 0 || boxH <= 0) return { scale: 1, ox: 0, oy: 0, w: 0, h: 0 };
+  const s = Math.max(boxW / srcW, boxH / srcH);
+  const w = srcW * s;
+  const h = srcH * s;
+  return { scale: s, ox: (boxW - w) / 2, oy: (boxH - h) / 2, w, h };
+}
+
 export function videoToScreen(p: Vec, fit: Fit): Vec {
   return { x: fit.ox + p.x * fit.scale, y: fit.oy + p.y * fit.scale };
 }
