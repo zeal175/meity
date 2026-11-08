@@ -2154,6 +2154,21 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
 .timeline .timeline-v { color: var(--muted); font-variant-numeric: tabular-nums; }
 .timeline li.is-ok span:nth-child(2)::before { content: "✓ "; color: var(--accent); }
 .timeline li.is-bad span:nth-child(2)::before { content: "✗ "; color: var(--bad); }
+/* Sit-ups: how many the camera did not count and why, right under the count. */
+.miss-summary {
+  margin-top: 14px;
+  max-width: 62ch;
+  padding: 12px 14px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+}
+.miss-summary .miss-title { color: var(--warn); font-weight: 600; font-size: 15px; }
+.miss-summary ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.miss-summary li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 14px; }
+.miss-summary li::before { content: none; }
+.miss-summary .miss-n { color: var(--muted); font-variant-numeric: tabular-nums; }
+.miss-summary .miss-fix { margin-top: 8px; font-size: 14px; }
 
 /* Side-view tests run in landscape: controls move to a column on the right, like a camera app. */
 @media (orientation: landscape) and (max-height: 560px) {
@@ -2488,6 +2503,7 @@ html[data-theme="sun"] {
   color-scheme: light;
   --paper: #ffffff;
   --surface: #f3f6f3;
+  --surface-2: #dfe6df;
   --ink: #000000;
   --muted: #2b352b;
   --faint: #5a665a;
@@ -2495,6 +2511,7 @@ html[data-theme="sun"] {
   --accent: #005c25;
   --accent-ink: #ffffff;
   --accent-hover: #00461c;
+  --accent-soft: #e3f3e7;
   --good-soft: #e3f3e7;
   --warn: #7a4300;
   --warn-soft: #fff0d4;
@@ -2535,6 +2552,8 @@ html[data-theme="sun"] .stat-card-value {
 html[data-theme="sun"] .tab.is-on { filter: none; }
 html[data-theme="sun"] .input { border-color: #000000 !important; background: #ffffff !important; }
 html[data-theme="sun"] .pill-good { border-color: var(--accent) !important; }
+/* The selected role card is dark green here, so its description needs light text. */
+html[data-theme="sun"] .role-card.is-selected span { color: rgba(255, 255, 255, 0.86); }
 html[data-theme="sun"] .battery-tile.is-done { border-color: var(--accent); }
 html[data-theme="sun"] ::selection { background: #b9e2c5; color: #000000; }
 html[data-theme="sun"] .hero {
@@ -2699,6 +2718,7 @@ html[data-theme="sun"] .app-toast {
     color-scheme: light;
     --paper: #ffffff;
     --surface: #ffffff;
+    --surface-2: #eeeeee;
     --ink: #000000;
     --muted: #3a3a3a;
     --faint: #666666;

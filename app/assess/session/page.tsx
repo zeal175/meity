@@ -34,6 +34,7 @@ import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/
 import { useStore } from "@/lib/store";
 import { emptyCalibration, type Calibration } from "@/lib/tests/calibration";
 import { capturePlan, type CapturePlan } from "@/lib/tests/plans";
+import { SITUP_FIX } from "@/lib/tests/situps";
 import type { Attempt, AttemptDetails, Draft, MediaKind, Protocol } from "@/lib/types";
 
 type Step = "brief" | "capture" | "timer" | "review";
@@ -662,6 +663,7 @@ function Review({
   const low = draft.confidence != null && draft.confidence < CONFIDENCE_THRESHOLD;
   const events = draft.details?.events ?? [];
   const quality = draft.details?.quality ?? null;
+  const missed = protocol.code === "sit-ups" ? notCounted(events) : null;
   const geo = currentGeo();
 
   useEffect(() => {
@@ -706,6 +708,21 @@ function Review({
         {draft.details?.source === "file" ? <span className="pill">{t("From a video")}</span> : null}{" "}
         {quality ? <span className={quality === "high" ? "pill pill-good" : quality === "low" ? "pill pill-warn" : "pill"}>{t(`Quality: ${quality}`)}</span> : null}
       </p>
+
+      {missed ? (
+        <div className="miss-summary">
+          <p className="miss-title">{t("{n} not counted", { n: missed.total })}</p>
+          <ul>
+            {missed.reasons.map(([label, n]) => (
+              <li key={label}>
+                <span>{t(label)}</span>
+                <span className="miss-n">×{n}</span>
+              </li>
+            ))}
+          </ul>
+          {missed.fix ? <p className="miss-fix">{t(missed.fix)}</p> : null}
+        </div>
+      ) : null}
 
       {bmi ? (
         <p className="note" style={{ marginTop: 14 }}>
@@ -791,6 +808,16 @@ function Review({
       </div>
     </section>
   );
+}
+
+/** Sit-ups the camera saw but did not count, grouped by reason, most common first. */
+function notCounted(events: NonNullable<Draft["details"]>["events"]) {
+  const tally = new Map<string, number>();
+  for (const event of events) if (!event.ok) tally.set(event.label, (tally.get(event.label) ?? 0) + 1);
+  if (!tally.size) return null;
+  const reasons = [...tally.entries()].sort((a, b) => b[1] - a[1]);
+  const total = reasons.reduce((sum, [, n]) => sum + n, 0);
+  return { total, reasons, fix: SITUP_FIX[reasons[0][0]] ?? null };
 }
 
 function Timeline({ events }: { events: NonNullable<Draft["details"]>["events"] }) {

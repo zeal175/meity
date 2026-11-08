@@ -893,6 +893,11 @@ export const HI: Record<string, string> = {
   "Hands behind neck": "हाथ गर्दन के पीछे",
   "Lie back, knees bent, fingers clasped behind the neck": "पीठ के बल लेटें, घुटने मुड़े, उँगलियाँ गर्दन के पीछे फँसी",
   "{s} s left": "{s} सेकंड बाकी",
+  "{s} s left · {n} not counted": "{s} सेकंड बाकी · {n} नहीं गिने गए",
+  "{n} not counted": "{n} नहीं गिने गए",
+  "Put the elbows flat on the mat before each sit-up": "हर सिट-अप से पहले कोहनियाँ मैट पर सपाट रखें",
+  "Keep the fingers clasped behind the neck": "उँगलियाँ गर्दन के पीछे फँसाए रखें",
+  "Do not push off the floor with an elbow": "कोहनी से फ़र्श पर धक्का न दें",
   "The attempt did not start. Press start with the athlete lying in view.": "प्रयास शुरू नहीं हुआ। खिलाड़ी के कैमरे में लेटे होने पर शुरू दबाएँ।",
   "The athlete was out of view for too much of the attempt. Move the phone back and keep the whole body in frame.":
     "प्रयास के बहुत हिस्से में खिलाड़ी नज़र से बाहर रहा। फ़ोन पीछे करें और पूरा शरीर फ़्रेम में रखें।",

@@ -4,7 +4,7 @@ import { createHeight } from "../lib/tests/height";
 import { createMedicineBall } from "../lib/tests/medball";
 import { createShuttle } from "../lib/tests/shuttle";
 import { createSitReach } from "../lib/tests/sitreach";
-import { chooseLyingPerson, createSitUps, lyingScore } from "../lib/tests/situps";
+import { chooseLyingPerson, createSitUps, lyingScore, SITUP_FIX } from "../lib/tests/situps";
 import { createSprint } from "../lib/tests/sprint";
 import type { Analyzer, Outcome } from "../lib/tests/types";
 import { createVerticalJump, fitApex } from "../lib/tests/vjump";
@@ -41,7 +41,14 @@ function run(
   frames: SimFrame[],
   goT: number,
   choose: (poses: Pose[]) => number,
-  opts: { partnerFirst?: boolean; dropEvery?: number; hideAthleteUntil?: number; hideAthleteAlways?: boolean } = {},
+  opts: {
+    partnerFirst?: boolean;
+    dropEvery?: number;
+    hideAthleteUntil?: number;
+    hideAthleteAlways?: boolean;
+    /** Called after each frame reaches the analyzer, e.g. to read what the screen shows. */
+    onFrame?: (t: number) => void;
+  } = {},
 ): Outcome {
   // Same tracker settings as the sit-up capture plan.
   const pipeline = new AthletePipeline(choose, {}, { prefer: lyingScore });
@@ -74,6 +81,7 @@ function run(
       others: tracked.others,
       athleteId: tracked.athleteId,
     });
+    opts.onFrame?.(frame.t);
   });
   return analyzer.finish(lastT);
 }
@@ -82,6 +90,20 @@ function sitUps(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {},
   const s = simulateSitUps(reps, sim);
   const outcome = run(createSitUps({ windowMs }), s.frames, s.goT, chooseLyingPerson, runOpts);
   return { outcome, sim: s };
+}
+
+/** Like sitUps, and also records what the live screen showed on every frame. */
+function sitUpsLive(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {}, windowMs = 45000) {
+  const s = simulateSitUps(reps, sim);
+  const analyzer = createSitUps({ windowMs });
+  const views: Array<{ t: number; caption: string; n: unknown; cue: string | null }> = [];
+  const outcome = run(analyzer, s.frames, s.goT, chooseLyingPerson, {
+    onFrame: (t) => {
+      const v = analyzer.view(t);
+      views.push({ t, caption: v.caption, n: v.captionParams?.n, cue: v.cue?.text ?? null });
+    },
+  });
+  return { outcome, views, sim: s };
 }
 
 const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: n }, () => ({ ...spec }));
@@ -136,6 +158,41 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
   const { outcome } = sitUps(reps);
   assert(outcome.value === 3, `rep after a lifted-elbow bottom is not counted, got ${outcome.value} ${JSON.stringify(outcome.events)}`);
   assert(outcome.events.some((e) => e.label === "Elbows not back on the mat first"), "elbows-up foul reported");
+}
+
+// 7b. Elbows held up at the bottom of every sit-up, from the start position on: none count, the
+//     screen keeps the correction up and shows the not-counted tally.
+{
+  const { outcome, views } = sitUpsLive(good(20, { elbowsUpAtBottom: true }));
+  const labels = outcome.events.map((e) => e.label);
+  assert(outcome.validity === "valid" && outcome.value === 0, `elbows up at every bottom counts none, got ${outcome.validity} ${outcome.value} ${JSON.stringify(labels)}`);
+  assert(labels.length === 20 && labels.every((l) => l === "Elbows not back on the mat first"), `all 20 refused for the elbows, got ${JSON.stringify(labels)}`);
+  const fix = SITUP_FIX["Elbows not back on the mat first"];
+  assert(views.some((v) => v.cue === fix), "the correction stays on screen once the foul repeats");
+  assert(views.some((v) => v.caption === "{s} s left · {n} not counted" && v.n === 20), "the live caption shows the not-counted tally");
+}
+
+// 7c. The first sit-up is judged like the rest: elbows up in the start position, then clean ones.
+{
+  const { outcome } = sitUps([{ elbowsUpAtBottom: true }, ...good(3)]);
+  assert(outcome.value === 3, `first sit-up from raised elbows is not counted, got ${outcome.value} ${JSON.stringify(outcome.events.map((e) => e.label))}`);
+  assert(outcome.events[0]?.label === "Elbows not back on the mat first", `the first sit-up's foul is reported, got ${outcome.events[0]?.label}`);
+}
+
+// 7d. The correction stays up only after the same foul twice in a row; a counted sit-up clears it.
+{
+  const fix = SITUP_FIX["Elbows not back on the mat first"];
+  const once = sitUpsLive([...good(2), { elbowsUpAtBottom: true }, ...good(2)]);
+  assert(once.outcome.value === 4, `one lifted-elbow bottom drops one sit-up, got ${once.outcome.value}`);
+  assert(!once.views.some((v) => v.cue === fix), "a single foul does not leave a correction on screen");
+  assert(once.views.some((v) => v.caption === "{s} s left · {n} not counted" && v.n === 1), "one foul shows 1 not counted");
+  const twice = sitUpsLive([...good(1), { elbowsUpAtBottom: true }, { elbowsUpAtBottom: true }, ...good(2)], { tailMs: 2500 });
+  assert(twice.outcome.value === 3, `two lifted-elbow bottoms drop two sit-ups, got ${twice.outcome.value}`);
+  assert(twice.views.some((v) => v.cue === fix), "two fouls in a row leave the correction on screen");
+  const end = twice.views[twice.views.length - 1];
+  assert(end.cue == null, `a counted sit-up clears the correction, last cue ${end.cue}`);
+  const clean = sitUpsLive(good(5));
+  assert(clean.views.every((v) => v.caption !== "{s} s left · {n} not counted"), "clean sit-ups never show a not-counted tally");
 }
 
 // 8. Partner holding the feet, listed first by the model.

@@ -11,7 +11,10 @@ export interface RepSpec {
   handsOff?: boolean;
   /** Elbow stays planted on the floor while the torso rises (pushing off). */
   pushOff?: boolean;
-  /** Elbows stay raised at the bottom before this rep (did not return to the mat). */
+  /**
+   * Elbows stay raised at the bottom before this rep (did not return to the mat). On the first
+   * rep this covers the whole start position before GO too.
+   */
   elbowsUpAtBottom?: boolean;
   riseMs?: number;
   holdMs?: number;
@@ -81,7 +84,8 @@ export function simulateSitUps(
   type Seg = { t0: number; t1: number; f: (u: number) => { theta: number; s: number; flags: Parameters<typeof body>[2] } };
   const segs: Seg[] = [];
   let t = goT + 300;
-  segs.push({ t0: 0, t1: t, f: () => ({ theta: 0, s: 0, flags: {} }) });
+  const startUp = reps[0]?.elbowsUpAtBottom ?? false;
+  segs.push({ t0: 0, t1: t, f: () => ({ theta: 0, s: 0, flags: { elbowUp: startUp } }) });
   reps.forEach((spec, i) => {
     // If the next sit-up starts without the elbows back on the mat, this one's descent keeps them up.
     const nextUp = reps[i + 1]?.elbowsUpAtBottom ?? false;
