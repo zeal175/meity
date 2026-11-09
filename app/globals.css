@@ -1843,8 +1843,7 @@ html[data-appearance="light"] .btn-aura {
   font-size: 18px;
 }
 
-/* Devanagari: tight or negative tracking breaks the headline bar, and matras need line room. */
-html:lang(ta) body * { letter-spacing: 0 !important; }
+/* Tamil/Devanagari glyphs need extra line room for vowel marks (vertical only; widths match English). */
 html:lang(ta) h1 { line-height: 1.3; }
 html:lang(ta) h2, html:lang(ta) .capture-card-title, html:lang(ta) .capture-title p { line-height: 1.45; }
 
@@ -2515,7 +2514,6 @@ html[data-appearance="light"] .capture-brief .setup-diagram {
 }
 .setup-diagram .dg-num { font-size: 7.5px; font-weight: 700; fill: var(--dg-tape); }
 .setup-diagram .dg-cap { font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; fill: var(--dg-cap); }
-html:lang(ta) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
 
 .capture-card-mini {
   width: min(calc(100vw - 28px), 360px);
