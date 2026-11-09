@@ -302,16 +302,73 @@ export function ThemeSwitch() {
 /** Selects the app language; the choice is persisted by LanguageProvider. */
 export function LanguageSwitch() {
   const { lang, setLang, t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const switchRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    function onPointerDown(event: PointerEvent) {
+      if (event.target instanceof Node && !switchRef.current?.contains(event.target)) setOpen(false);
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  function chooseLanguage(next: "en" | "ta") {
+    setLang(next);
+    setOpen(false);
+  }
+
   return (
-    <select
-      className="lang-btn"
-      aria-label={t("Language")}
-      value={lang}
-      onChange={(event) => setLang(event.target.value === "ta" ? "ta" : "en")}
-    >
-      <option value="en" lang="en">English</option>
-      <option value="ta" lang="ta">தமிழ் (Tamil)</option>
-    </select>
+    <div className="lang-switch" ref={switchRef}>
+      <button
+        className={`lang-btn${open ? " is-open" : ""}`}
+        type="button"
+        aria-label={t("Language")}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span lang={lang}>{lang === "ta" ? "தமிழ் (Tamil)" : "English"}</span>
+        <svg className="lang-chevron" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m3.5 6 4.5 4 4.5-4" />
+        </svg>
+      </button>
+      {open ? (
+        <div className="lang-menu" role="listbox" aria-label={t("Language")}>
+          <button
+            className={`lang-option${lang === "en" ? " is-selected" : ""}`}
+            type="button"
+            role="option"
+            aria-selected={lang === "en"}
+            lang="en"
+            onClick={() => chooseLanguage("en")}
+          >
+            English
+          </button>
+          <button
+            className={`lang-option${lang === "ta" ? " is-selected" : ""}`}
+            type="button"
+            role="option"
+            aria-selected={lang === "ta"}
+            lang="ta"
+            onClick={() => chooseLanguage("ta")}
+          >
+            தமிழ் (Tamil)
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

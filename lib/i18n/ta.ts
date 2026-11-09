@@ -884,6 +884,9 @@ export const TA: Record<string, string> = {
   // ---------- Live analysis: sit-ups ----------
   "+1  ·  {label}": "+1 · {label}",
   "Elbows not back on the mat first": "அடுத்த முறைக்கு முன் முழங்கைகளை விரிப்பில் வைக்கவில்லை",
+  "Put the elbows flat on the mat before each sit-up": "ஒவ்வொரு உட்கார்ந்து எழுதலுக்கும் முன் முழங்கைகளை விரிப்பில் தட்டையாக வைக்கவும்",
+  "Keep the fingers clasped behind the neck": "ஒவ்வொரு உட்கார்ந்து எழுதலின்போதும் விரல்களைக் கழுத்துக்குப் பின்னால் கோர்த்திருக்கவும்",
+  "Do not push off the floor with an elbow": "முழங்கையைத் தரையில் ஊன்றி மேலே தள்ள வேண்டாம்",
   "Sit-up {n}": "உட்கார்ந்து எழுதல்: {n}",
   "Curl up until the elbows touch the knees": "முழங்கைகள் முழங்கால்களைத் தொடும் வரை உடலைச் சுருக்கி எழவும்",
   "Elbows did not reach the knees": "முழங்கைகள் முழங்கால்களைத் தொடவில்லை",
@@ -893,6 +896,8 @@ export const TA: Record<string, string> = {
   "Hands behind neck": "கைகள் கழுத்துக்குப் பின்னால்",
   "Lie back, knees bent, fingers clasped behind the neck": "முதுகில் படுத்து, முழங்கால்களை மடக்கி, விரல்களைக் கழுத்துக்குப் பின்னால் கோர்க்கவும்",
   "{s} s left": "இன்னும் {s} வினாடிகள்",
+  "{n} not counted": "{n} கணக்கில் சேர்க்கப்படவில்லை",
+  "{s} s left · {n} not counted": "இன்னும் {s} வினாடிகள் · {n} கணக்கில் சேர்க்கப்படவில்லை",
   "The attempt did not start. Press start with the athlete lying in view.": "முயற்சி தொடங்கவில்லை. விளையாட்டு வீரர் காட்சியில் படுத்திருக்கும் போது தொடங்கு என்பதை அழுத்தவும்.",
   "The athlete was out of view for too much of the attempt. Move the phone back and keep the whole body in frame.":
     "முயற்சியின் பெரும்பகுதியில் விளையாட்டு வீரர் காட்சியில் இல்லை. கைப்பேசியைத் தள்ளி வைத்து முழு உடலும் காட்சியில் இருக்கட்டும்.",
