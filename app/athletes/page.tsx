@@ -159,10 +159,7 @@ function AthleteHome() {
             </span>
             <span className="list-copy">
               <strong>{me.name}</strong>
-              <span className="meta">
-                {me.externalId} · {t(ageGroupLabel(ageGroup(me.dob)))} · {t("{n} yrs", { n: ageYears(me.dob) })}
-              </span>
-              <span className="meta">{athleteSummary(db, me.id, t) || t("No results yet")}</span>
+              <span className="meta">{me.externalId}</span>
             </span>
             <span className="list-end">
               <span className={allowed ? "pill pill-good" : "pill pill-warn"}>
