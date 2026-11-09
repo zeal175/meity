@@ -55,6 +55,12 @@ export interface CapturePlan {
   maxMs: number;
   /** Loads the full model + person mask during setup for still-frame reads (height, reach, landing). */
   precise?: boolean;
+  /**
+   * Most of the time precise looks may take, so live tracking keeps the rest. Default a third.
+   * Height's reading is the precise look itself, so it gets half: a slow phone collects its
+   * readings sooner, each read the same way.
+   */
+  preciseShare?: number;
   /** Frames of history kept at low resolution so the decisive frame can be shown as evidence. */
   keyFrames?: number;
   /** Minimum time between kept frames: longer for tests whose decisive moment is seconds before the end. */
@@ -86,6 +92,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     cameraLongSide: 1280,
     maxMs: 22_000,
     precise: true,
+    preciseShare: 0.5,
     keyFrames: 20,
     keyFrameGapMs: 700,
     make: (ctx) => createHeight({ calibration: ctx.calibration }),

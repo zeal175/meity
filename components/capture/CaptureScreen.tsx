@@ -24,10 +24,11 @@ import {
 import { clamp, fitContain, fitCover, screenToVideo, type Fit } from "@/lib/vision/geometry";
 import { MotionSensor, type MotionSample } from "@/lib/vision/motion";
 import { AthletePipeline } from "@/lib/vision/pipeline";
-import { getPoseEngine, type PoseEngine } from "@/lib/vision/runtime";
+import { getPoseEngine, releasePoseEngine, type Delegate, type PoseEngine } from "@/lib/vision/runtime";
 import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
 import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
+import { LiveEngine } from "./liveEngine";
 import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
 import { liveSource, preciseLook } from "./precise";
 
@@ -68,6 +69,17 @@ interface RingFrame {
 }
 
 const ANNOUNCE_MS = 4000;
+/**
+ * Setup and marking screens measure nothing, so the pose model runs ten times a second there
+ * instead of on every frame: the screen stays responsive on budget phones and the phone is not
+ * already hot (and slowed down) when the attempt starts.
+ */
+const IDLE_POSE_MS = 100;
+/**
+ * Precise looks that fail in a row before the full model is made again (a lost GPU context). A
+ * second remake in one session moves it to the other delegate.
+ */
+const PRECISE_FAILS = 3;
 
 export function CaptureScreen({
   plan,
@@ -129,8 +141,19 @@ export function CaptureScreen({
   const loupeRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const engineRef = useRef<PoseEngine | null>(null);
+  /** Runs the live model on the faster delegate for this phone (timed once, then remembered). */
+  const liveRef = useRef<LiveEngine | null>(null);
   const preciseRef = useRef<PoseEngine | null>(null);
   const preciseBusyRef = useRef(false);
+  const preciseFailsRef = useRef(0);
+  const preciseRemadeRef = useRef(0);
+  /** Set when the full model kept failing on the live model's delegate. */
+  const preciseDelegateRef = useRef<Delegate | null>(null);
+  /** Last frame the pose model ran on (paced on the setup screens), and what full frames cost. */
+  const poseAtRef = useRef(0);
+  const workRef = useRef<number[]>([]);
+  /** The live view last handed to React, as JSON: an unchanged view is not rendered again. */
+  const viewSigRef = useRef("");
   /** Earliest time (performance.now) for the next precise look, and the last looks' cost. */
   const preciseNextRef = useRef(0);
   const preciseMsRef = useRef<number[]>([]);
@@ -180,6 +203,8 @@ export function CaptureScreen({
   facingRef.current = facing;
   if (!profileRef.current) profileRef.current = classifyDevice();
   const profile = profileRef.current;
+  /** Until this phone is timed (LiveEngine), the device class guesses the delegate. */
+  const guessDelegate: Delegate = profile.preferCpu ? "CPU" : "GPU";
 
   const liveCameraRequest = useCallback(
     (nextFacing: "environment" | "user") => ({
@@ -240,6 +265,7 @@ export function CaptureScreen({
     goTimeRef.current = null;
     startedAtRef.current = null;
     armRequestRef.current = false;
+    viewSigRef.current = "";
     setView(null);
     setAnalyzerVersion((v) => v + 1);
   }, [plan]);
@@ -337,61 +363,101 @@ export function CaptureScreen({
   }, [mounted, file]);
 
   // ---------- pose engines ----------
-  useEffect(() => {
-    if (!plan.pose) return;
-    let cancelled = false;
-    pipelineRef.current = new AthletePipeline(
-      plan.pose.choose,
-      { minCutoff: plan.pose.minCutoff, beta: plan.pose.beta },
-      { prefer: plan.pose.prefer },
-    );
-    const prefer = plan.pose.prefer;
-    zoomRef.current = prefer ? new ZoomAssist(prefer) : null;
-    zoomEnginesRef.current = null;
-    getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: plan.pose.numPoses, preferCpu: profile.preferCpu })
+  // The full model runs on the delegate the live model was timed fastest on (the guess until then).
+  const ensurePrecise = useCallback(() => {
+    if (preciseRef.current || preciseBusyRef.current) return;
+    preciseBusyRef.current = true;
+    const wanted = () => preciseDelegateRef.current ?? liveRef.current?.delegate ?? guessDelegate;
+    const delegate = wanted();
+    getPoseEngine({ model: "full", mode: "IMAGE", numPoses: 2, segmentation: true, delegate })
       .then((engine) => {
-        if (cancelled) return;
-        engineRef.current = engine;
-        setModelState("ready");
+        preciseBusyRef.current = false;
+        if (wanted() !== delegate) {
+          // The phone was timed while this loaded: load it on the faster delegate instead.
+          releasePoseEngine(engine);
+          ensurePrecise();
+          return;
+        }
+        preciseFailsRef.current = 0;
+        preciseRef.current = engine;
       })
       .catch(() => {
-        if (!cancelled) setModelState("failed");
+        preciseBusyRef.current = false;
       });
+  }, [guessDelegate]);
+
+  useEffect(() => {
+    if (!plan.pose) return;
+    const pose = plan.pose;
+    let cancelled = false;
+    pipelineRef.current = new AthletePipeline(pose.choose, { minCutoff: pose.minCutoff, beta: pose.beta }, { prefer: pose.prefer });
+    const prefer = pose.prefer;
+    zoomRef.current = prefer ? new ZoomAssist(prefer) : null;
+    zoomEnginesRef.current = null;
     // Tests that prefer a pose (sit-ups: lying) also get a closer look for an athlete the
     // full-frame detector misses. Optional: without it the full-frame engine works alone.
-    if (prefer) {
+    const loadZoom = (delegate: Delegate) => {
+      if (!prefer) return;
       Promise.all([
-        getPoseEngine({ model: "lite", mode: "IMAGE", numPoses: 2, preferCpu: profile.preferCpu }),
-        getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: 2, preferCpu: profile.preferCpu, slot: "zoom" }),
+        getPoseEngine({ model: "lite", mode: "IMAGE", numPoses: 2, delegate }),
+        getPoseEngine({ model: "lite", mode: "VIDEO", numPoses: 2, delegate, slot: "zoom" }),
       ])
         .then(([search, follow]) => {
           if (!cancelled) zoomEnginesRef.current = { search, follow };
         })
         .catch(() => undefined);
-    }
+    };
+    const live = new LiveEngine(
+      (delegate) => ({ model: "lite", mode: "VIDEO", numPoses: pose.numPoses, delegate }),
+      guessDelegate,
+      {
+        onEngine: (engine) => {
+          if (!cancelled) engineRef.current = engine;
+        },
+        onDecided: (delegate) => {
+          if (cancelled) return;
+          // The full model and the zoom move to the faster delegate too; the old ones are freed.
+          const precise = preciseRef.current;
+          if (precise && precise.delegate !== delegate && !preciseDelegateRef.current) {
+            preciseRef.current = null;
+            releasePoseEngine(precise);
+            if (plan.precise) ensurePrecise();
+          }
+          const zoom = zoomEnginesRef.current;
+          if (zoom && zoom.follow.delegate !== delegate) {
+            zoomEnginesRef.current = null;
+            releasePoseEngine(zoom.search);
+            releasePoseEngine(zoom.follow);
+            loadZoom(delegate);
+          }
+        },
+        onFailed: () => {
+          if (!cancelled) setModelState("failed");
+        },
+      },
+    );
+    liveRef.current = live;
+    live
+      .start()
+      .then(() => {
+        if (!cancelled) setModelState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setModelState("failed");
+      });
+    loadZoom(live.delegate);
     return () => {
       cancelled = true;
+      live.close();
+      if (liveRef.current === live) liveRef.current = null;
       engineRef.current = null;
       zoomEnginesRef.current = null;
     };
-  }, [plan, profile.preferCpu]);
+  }, [plan, guessDelegate, ensurePrecise]);
 
   useEffect(() => {
     motionRef.current = plan.motion ? new MotionSensor(224, 20) : null;
   }, [plan.motion]);
-
-  const ensurePrecise = useCallback(() => {
-    if (preciseRef.current || preciseBusyRef.current) return;
-    preciseBusyRef.current = true;
-    getPoseEngine({ model: "full", mode: "IMAGE", numPoses: 2, segmentation: true, preferCpu: profile.preferCpu })
-      .then((engine) => {
-        preciseRef.current = engine;
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        preciseBusyRef.current = false;
-      });
-  }, [profile.preferCpu]);
 
   // Full model + mask (height, reach, landing): wait until the live preview is up. Starting the
   // GPU graph in the same beat as getUserMedia has blanked the camera on some WebViews.
@@ -535,6 +601,15 @@ export function CaptureScreen({
     frames.push(now);
     while (frames.length && now - frames[0] > 2000) frames.shift();
 
+    // Setup and marking screens: the model runs ten times a second (IDLE_POSE_MS), the overlay
+    // (marks, loupe aim) on every frame.
+    const idleStage = stageStateRef.current === "setup" || stageStateRef.current === "calibrate";
+    if (idleStage && now - poseAtRef.current < IDLE_POSE_MS) {
+      draw();
+      return;
+    }
+    poseAtRef.current = now;
+
     // Pose. While the zoom follows the athlete in a crop, the full frame (the partner, a
     // second athlete) is checked every third frame to keep the cost near one inference.
     let poses: Pose[] = [];
@@ -544,11 +619,16 @@ export function CaptureScreen({
     const tickNo = ++tickNoRef.current;
     if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
       try {
+        const began = performance.now();
         const result = engine.detect(liveSource(video, tick.width, tick.height, engine.delegate), tick.width, tick.height, tick.t);
         poses = result.poses;
         inferMs += result.inferenceMs;
+        // Times this phone's delegates between attempts, and swaps in the faster one.
+        liveRef.current?.report(performance.now() - began, poses.length, BUSY.has(stageStateRef.current));
       } catch {
         poses = [];
+        // A lost GPU context throws on every frame: after a few, the other delegate takes over.
+        liveRef.current?.failed();
       }
     }
     const zoomEngines = zoomEnginesRef.current;
@@ -596,11 +676,23 @@ export function CaptureScreen({
           precise = preciseLook(preciseEngine, video, tick, tracked.athlete, analyzer.preciseGrey?.() ?? null, preciseWholeRef.current);
           // A crop that loses the athlete is retried once on the whole frame.
           preciseWholeRef.current = !precise?.pose && !preciseWholeRef.current;
+          if (precise) preciseFailsRef.current = 0;
+          else if (++preciseFailsRef.current >= PRECISE_FAILS) {
+            // The full model keeps throwing (a lost GPU context): make a fresh one, and if that
+            // fails too, make it on the other delegate.
+            preciseFailsRef.current = 0;
+            preciseRef.current = null;
+            releasePoseEngine(preciseEngine);
+            if (++preciseRemadeRef.current >= 2) preciseDelegateRef.current = preciseEngine.delegate === "GPU" ? "CPU" : "GPU";
+            ensurePrecise();
+          }
           const spent = performance.now() - began;
           preciseMsRef.current.push(spent);
           if (preciseMsRef.current.length > 10) preciseMsRef.current.shift();
-          // At most about a third of the time on precise looks, so tracking stays smooth on slow phones.
-          preciseNextRef.current = performance.now() + spent * 2;
+          // Precise looks take at most their share of the time (a third by default), so tracking
+          // stays smooth on slow phones.
+          const share = plan.preciseShare ?? 1 / 3;
+          preciseNextRef.current = performance.now() + spent * (1 / share - 1);
         }
       }
       const tiltNow = tiltRef.current;
@@ -629,7 +721,14 @@ export function CaptureScreen({
       }
       if (now - viewAtRef.current > 90) {
         viewAtRef.current = now;
-        setView(analyzer.view(tick.t));
+        // The screen is rendered again only when the view changed: on a slow phone each render
+        // of this screen costs frames.
+        const next = analyzer.view(tick.t);
+        const sig = JSON.stringify(next);
+        if (sig !== viewSigRef.current) {
+          viewSigRef.current = sig;
+          setView(next);
+        }
       }
       if (current === "running" && startedRef.current) {
         const maxed = startedAtRef.current != null && tick.t - startedAtRef.current > plan.maxMs;
@@ -643,8 +742,14 @@ export function CaptureScreen({
     // Light and speed, twice a second.
     if (now - lightAtRef.current > 500) {
       lightAtRef.current = now;
-      setLight(meanLuma(video));
-      setFps(frames.length > 1 ? Math.round(((frames.length - 1) * 1000) / Math.max(1, frames[frames.length - 1] - frames[0])) : 0);
+      // Small changes in light do not render the screen again (the chip only cares about the limits).
+      const luma = meanLuma(video);
+      setLight((prev) => (prev != null && luma != null && Math.abs(prev - luma) < 4 ? prev : luma));
+      const tickFps = frames.length > 1 ? Math.round(((frames.length - 1) * 1000) / Math.max(1, frames[frames.length - 1] - frames[0])) : 0;
+      const work = workRef.current;
+      const workMs = work.length ? work.reduce((a, b) => a + b, 0) / work.length : 0;
+      // On the paced screens, the rate the phone would keep up during the attempt.
+      setFps(idleStage && workMs > 0 ? Math.min(tickFps, Math.round(1000 / workMs)) : tickFps);
       if (source === "file") setPosition(video.currentTime);
     }
 
@@ -659,6 +764,9 @@ export function CaptureScreen({
       if (Math.abs(video.playbackRate - rateRef.current) > 0.01) video.playbackRate = rateRef.current;
     }
     draw();
+    const work = workRef.current;
+    work.push(performance.now() - now);
+    if (work.length > 20) work.shift();
   };
 
   const active = stage !== "opening" && stage !== "error";

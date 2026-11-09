@@ -6,6 +6,10 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+// Native pose prototype (docs/native-pose.md): CameraX + MediaPipe in src/nativePose, debug builds
+// only, when gradle.properties (or -PnativePose=true) turns it on. Release builds never include it.
+def nativePose = (findProperty('nativePose') ?: 'false').toString().toBoolean()
+
 android {
     namespace = "com.athletevision.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -32,7 +36,20 @@ android {
             }
         }
     }
+    sourceSets {
+        debug {
+            if (nativePose) java.srcDirs += 'src/nativePose/java'
+        }
+    }
     buildTypes {
+        debug {
+            if (nativePose) {
+                // MediaPipe's native library is 11–23 MB per ABI: phones, plus the x86_64 emulator.
+                ndk {
+                    abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+                }
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -59,6 +76,22 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    if (nativePose) {
+        // tasks-vision 1.2.2 is the release the web app's npm @mediapipe/tasks-vision uses, so both
+        // paths run the same graphs. Its optional LiteRT-LM dependency (an LLM runtime) is not needed.
+        // No camera-view: the plugin draws the preview on its own TextureView.
+        def cameraxVersion = '1.4.2'
+        debugImplementation "androidx.camera:camera-core:$cameraxVersion"
+        debugImplementation "androidx.camera:camera-camera2:$cameraxVersion"
+        debugImplementation "androidx.camera:camera-lifecycle:$cameraxVersion"
+        debugImplementation('com.google.mediapipe:tasks-vision:1.2.2') {
+            exclude group: 'com.google.ai.edge.litertlm'
+            // guava's compile-time annotations (CLASS retention): nothing reads them at run time.
+            exclude group: 'com.google.errorprone', module: 'error_prone_annotations'
+            exclude group: 'com.google.j2objc', module: 'j2objc-annotations'
+            exclude group: 'org.codehaus.mojo', module: 'animal-sniffer-annotations'
+        }
+    }
 }
 
 apply from: 'capacitor.build.gradle'
