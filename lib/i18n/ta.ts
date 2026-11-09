@@ -108,7 +108,7 @@ export const TA: Record<string, string> = {
   "Saved height calibration is unreadable.": "சேமிக்கப்பட்ட உயர அளவுத்திருத்தம் படிக்க முடியாதது.",
   "Recalibrate before measuring.": "அளவிடும் முன் மீண்டும் அளவீடு செய்யவும்.",
   "Saved height calibration is invalid.": "சேமிக்கப்பட்ட உயர அளவுத்திருத்தம் தவறானது.",
-  "Consent on": "ஒப்புதல் அளிக்கப்பட்டது",
+  "Consent on": "ஒப்புதல் உள்ளது",
   "Consent needed": "ஒப்புதல் தேவை",
   "No results yet": "இன்னும் முடிவுகள் இல்லை",
   "no valid score": "சரியான மதிப்பெண் இல்லை",
