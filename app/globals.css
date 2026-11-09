@@ -3571,11 +3571,7 @@ html:lang(hi) body { line-height: 1.7; }
 html:lang(ta) .btn,
 html:lang(ta) .tab,
 html:lang(ta) .hero-tab,
-html:lang(ta) .segment button,
-html:lang(ta) .lang-btn,
-html:lang(ta) .theme-btn,
-html:lang(ta) .pill,
-html:lang(ta) .search-chip {
+html:lang(ta) .segment button {
   height: auto;
   min-height: var(--touch);
   white-space: normal;
@@ -3583,9 +3579,18 @@ html:lang(ta) .search-chip {
   padding-top: 8px;
   padding-bottom: 8px;
 }
-html:lang(ta) .btn-small,
-html:lang(ta) .segment button { min-height: 44px; }
 html:lang(ta) .segment button { overflow: visible; text-overflow: clip; }
+html:lang(ta) .pill {
+  height: auto;
+  min-height: 26px;
+  padding: 3px 10px;
+  line-height: 1.3;
+  white-space: normal;
+  text-align: center;
+  max-width: 100%;
+}
+html:lang(ta) .person-side,
+html:lang(ta) .test-side { max-width: 46%; }
 html:lang(ta) .menu-copy strong,
 html:lang(ta) .list-copy strong,
 html:lang(ta) .person strong,
@@ -3594,12 +3599,7 @@ html:lang(ta) .meta,
 html:lang(ta) .note,
 html:lang(ta) .field-hint { line-height: 1.6; }
 html:lang(ta) .section-label,
-html:lang(ta) .settings-label { letter-spacing: 0; text-transform: none; }
+html:lang(ta) .settings-label,
 html:lang(ta) .kicker,
 html:lang(ta) .hero-kicker { letter-spacing: 0; text-transform: none; }
-html:lang(ta) .menu-row,
-html:lang(ta) .list-row,
-html:lang(ta) .settings-inline { align-items: flex-start; }
-html:lang(ta) .menu-row .list-chevron,
-html:lang(ta) .list-row .list-chevron { align-self: center; }
 html:lang(ta) .actions .btn { flex: 1 1 auto; }
