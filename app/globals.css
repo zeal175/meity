@@ -3564,3 +3564,42 @@ html[data-palette="aura"] .info-btn { border-color: #b8c4ff; }
 .btn-sm { min-height: 36px; height: 36px; padding: 0 14px; font-size: 13px; width: auto; }
 .video-actions { display: flex; gap: 8px; width: 100%; justify-content: flex-end; }
 .menu-sheet .meta, .list-sheet .meta { color: var(--muted); }
+
+/* ---- Tamil (and Hindi) layout: longer words, taller glyphs ---- */
+html:lang(ta) body,
+html:lang(hi) body { line-height: 1.7; }
+html:lang(ta) .btn,
+html:lang(ta) .tab,
+html:lang(ta) .hero-tab,
+html:lang(ta) .segment button,
+html:lang(ta) .lang-btn,
+html:lang(ta) .theme-btn,
+html:lang(ta) .pill,
+html:lang(ta) .search-chip {
+  height: auto;
+  min-height: var(--touch);
+  white-space: normal;
+  line-height: 1.35;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+html:lang(ta) .btn-small,
+html:lang(ta) .segment button { min-height: 44px; }
+html:lang(ta) .segment button { overflow: visible; text-overflow: clip; }
+html:lang(ta) .menu-copy strong,
+html:lang(ta) .list-copy strong,
+html:lang(ta) .person strong,
+html:lang(ta) .test-row strong { line-height: 1.4; white-space: normal; }
+html:lang(ta) .meta,
+html:lang(ta) .note,
+html:lang(ta) .field-hint { line-height: 1.6; }
+html:lang(ta) .section-label,
+html:lang(ta) .settings-label { letter-spacing: 0; text-transform: none; }
+html:lang(ta) .kicker,
+html:lang(ta) .hero-kicker { letter-spacing: 0; text-transform: none; }
+html:lang(ta) .menu-row,
+html:lang(ta) .list-row,
+html:lang(ta) .settings-inline { align-items: flex-start; }
+html:lang(ta) .menu-row .list-chevron,
+html:lang(ta) .list-row .list-chevron { align-self: center; }
+html:lang(ta) .actions .btn { flex: 1 1 auto; }

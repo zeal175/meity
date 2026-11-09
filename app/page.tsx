@@ -163,6 +163,7 @@ export default function SignInPage() {
             <input
               className="input"
               type="email"
+              autoFocus
               autoComplete="username"
               inputMode="email"
               value={email}

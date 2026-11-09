@@ -142,7 +142,7 @@ export default function NewAthletePage() {
         <form className="profile-form" onSubmit={save}>
           <label className="field">
             <span className="field-label">{t("Full name")}</span>
-            <input className="input" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" />
+            <input className="input" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" autoFocus />
           </label>
           <label className="field">
             <span className="field-label">{t("Date of birth")}</span>

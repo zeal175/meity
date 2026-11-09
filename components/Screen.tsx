@@ -14,7 +14,7 @@ import {
   prefersReducedMotion,
   type NavDirection,
 } from "@/lib/navMotion";
-import { syncLauncherIcon, syncSystemBars } from "@/lib/native";
+import { isNative, syncLauncherIcon, syncSystemBars } from "@/lib/native";
 import { isCoach, scopedAssessments } from "@/lib/role";
 import { useStore } from "@/lib/store";
 import {
@@ -109,7 +109,7 @@ function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivE
   useEffect(() => {
     if (!back || prefersReducedMotion()) return;
     const target = back;
-    const EDGE = 28;
+    const EDGE = 36;
     let active = false;
     let startX = 0;
     let startY = 0;
@@ -189,6 +189,57 @@ function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivE
       document.removeEventListener("touchcancel", onEnd);
     };
   }, [back, pageRef, router]);
+}
+
+/**
+ * Android system back (gesture or button) and iOS-style back both go one level up the app,
+ * instead of leaving the WebView history in an unexpected place. On the hub it minimises.
+ */
+function useNativeBack(back: string | null) {
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!isNative()) return;
+    let remove: (() => void) | undefined;
+    let live = true;
+    void import("@capacitor/app").then(({ App }) => {
+      void App.addListener("backButton", () => {
+        if (captureChromeOpen()) {
+          window.history.back();
+          return;
+        }
+        if (back) {
+          markNavDirection("pop");
+          router.push(back);
+          return;
+        }
+        void App.minimizeApp();
+      }).then((handle) => {
+        if (live) remove = () => void handle.remove();
+        else void handle.remove();
+      });
+    });
+    return () => {
+      live = false;
+      remove?.();
+    };
+  }, [back, router]);
+}
+
+/** Keep the focused field visible when the on-screen keyboard opens. */
+function useFocusVisible() {
+  useEffect(() => {
+    function onFocusIn(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (!target.matches("input, textarea, select")) return;
+      window.setTimeout(() => {
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      }, 320);
+    }
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
 }
 
 /** Swipe left/right across Athletes · Queue · Settings on hub screens. */
@@ -294,6 +345,8 @@ function Shell({
 
   useEdgeSwipeBack(back, pageRef);
   useHubSwipe(hub, base);
+  useNativeBack(back);
+  useFocusVisible();
 
   useEffect(() => {
     const direction: NavDirection = consumeNavDirection(pageKey, prevPathRef.current);
