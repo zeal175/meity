@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { IconChevron } from "@/components/Icons";
-import { LanguageSwitch, Screen, ThemeSwitch } from "@/components/Screen";
+import { Screen, ThemeSwitch } from "@/components/Screen";
 import { useToast } from "@/components/Toast";
 import { simulateSyncHandshake } from "@/lib/actions";
 import { formatWhen, getProtocol } from "@/lib/domain";
@@ -63,7 +63,6 @@ export default function QueuePage() {
               </div>
               <div className="hero-tools">
                 <ThemeSwitch />
-                <LanguageSwitch />
               </div>
             </div>
             <div className="hero-tabs" role="tablist" aria-label={coach ? t("Queue") : t("My activity")}>

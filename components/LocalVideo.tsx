@@ -1,9 +1,11 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import { getLocalVideo } from "@/lib/mediaStore";
 
 export function LocalVideoButton({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -24,7 +26,7 @@ export function LocalVideoButton({ mediaId }: { mediaId: string }) {
     try {
       const blob = await getLocalVideo(mediaId);
       if (!blob) {
-        setError("No local clip found for this attempt.");
+        setError(t("No local clip found for this attempt."));
         return;
       }
       setUrl(URL.createObjectURL(blob));

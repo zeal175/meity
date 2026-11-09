@@ -11,7 +11,7 @@ import {
   IconQueue,
   IconShield,
 } from "@/components/Icons";
-import { LanguageSwitch, Screen, ThemeSwitch } from "@/components/Screen";
+import { Screen, ThemeSwitch } from "@/components/Screen";
 import { ageGroup, ageGroupLabel, ageYears, getProtocol } from "@/lib/domain";
 import { useT } from "@/lib/i18n";
 import { nextTest, resultIndex } from "@/lib/norms";
@@ -67,7 +67,6 @@ function AthleteHome() {
           </div>
           <div className="hero-tools">
             <ThemeSwitch />
-            <LanguageSwitch />
           </div>
         </div>
         <p className="hero-lede">
@@ -210,7 +209,6 @@ function CoachAthleteList({ onSample }: { onSample: () => void }) {
           </div>
           <div className="hero-tools">
             <ThemeSwitch />
-            <LanguageSwitch />
           </div>
         </div>
         <p className="hero-lede">

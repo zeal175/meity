@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -56,6 +57,7 @@ export function Recorder({
   onDone: (live: LiveCapture) => void;
   onManual: () => void;
 }) {
+  const t = useT();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const trackerRef = useRef<PoseTracker | null>(null);
@@ -579,7 +581,7 @@ export function Recorder({
           <div className="recorder-alert-actions">
             {allowManual ? (
               <button className="cam-text" type="button" onClick={onManual}>
-                Enter by hand
+                {t("Enter by hand")}
               </button>
             ) : null}
             <button className="cam-text" type="button" onClick={onClose}>
@@ -598,7 +600,7 @@ export function Recorder({
         {camera === "blocked" ? (
           allowManual ? (
             <button className="cam-text" type="button" onClick={onManual}>
-              Enter by hand
+              {t("Enter by hand")}
             </button>
           ) : (
             <button className="cam-text" type="button" onClick={onClose}>

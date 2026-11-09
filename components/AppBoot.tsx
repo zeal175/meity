@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import { BootLogo } from "./Icons";
+import { LanguageChooser } from "./LanguageChooser";
 
 /**
  * Document-scoped flag: SPA navigations won't replay the boot,
@@ -15,6 +16,7 @@ let bootedThisDocument = false;
  */
 export function AppBoot({ children }: { children: React.ReactNode }) {
   const t = useT();
+  const { chosen } = useI18n();
   const [phase, setPhase] = useState<"boot" | "out" | "done">(() =>
     bootedThisDocument ? "done" : "boot",
   );
@@ -43,9 +45,11 @@ export function AppBoot({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Nothing else loads until the first-launch language choice is made.
+  if (chosen === false) return <LanguageChooser />;
   return (
     <>
-      {children}
+      {chosen === null ? null : children}
       {phase !== "done" ? (
         <div className={phase === "out" ? "app-boot is-out" : "app-boot"} aria-hidden="true">
           <div className="app-boot-logo">

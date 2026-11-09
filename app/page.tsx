@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Logo } from "@/components/Icons";
-import { LanguageSwitch, Loading, Phone, ThemeSwitch } from "@/components/Screen";
+import { Loading, Phone, ThemeSwitch } from "@/components/Screen";
 import { signIn } from "@/lib/actions";
 import {
   DEMO_ACCOUNTS,
@@ -128,7 +128,6 @@ export default function SignInPage() {
           </div>
           <div className="appbar-end">
             <ThemeSwitch />
-            <LanguageSwitch />
           </div>
         </div>
         <p className="kicker">{t("SAI physical fitness tests")}</p>

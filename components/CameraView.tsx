@@ -19,6 +19,7 @@
  *    doesn't kill the loop.
  */
 
+import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { attachStream, layoutVideoCover, openCamera, stopStream } from "@/lib/vision/frames";
 import { FrameCorners } from "./Icons";
@@ -202,6 +203,7 @@ export function CameraView({
   guideLineFraction,
   allowCameraSwitch = true,
 }: CameraViewProps) {
+  const t = useT();
   const canvasRef   = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const poseFrameCallbackRef = useRef(onPoseFrame);
@@ -675,7 +677,7 @@ export function CameraView({
               fontSize: 12,
             }}
           >
-            Feet baseline
+            {t("Feet baseline")}
           </span>
         </div>
       ) : null}

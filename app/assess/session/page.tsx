@@ -107,9 +107,9 @@ function AssessmentBody() {
   return (
     <Screen>
       {!protocol || !athlete ? (
-        <p>This assessment could not be opened.</p>
+        <p>{t("This assessment could not be opened.")}</p>
       ) : !allowed ? (
-        <p>You can only record your own tests in athlete mode.</p>
+        <p>{t("You can only record your own tests in athlete mode.")}</p>
       ) : (
         <Session athleteId={athlete.id} protocol={protocol} />
       )}
@@ -158,7 +158,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     const open = resumableAssessment(db, athlete.id, protocol.code);
     if (open) {
       setAssessmentId(open.id);
-      setNotice("Continuing the open session from the last two hours.");
+      setNotice(t("Continuing the open session from the last two hours."));
     }
   }, [db, athlete, protocol.code]);
 
@@ -302,11 +302,11 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       value = parsed;
     }
     if (value == null || next.validity === "recapture") {
-      setError("There is no result to save.");
+      setError(t("There is no result to save."));
       return;
     }
     if (attempts.length >= protocol.attempts) {
-      setError("This session already has every attempt the protocol allows.");
+      setError(t("This session already has every attempt the protocol allows."));
       return;
     }
     const newId = assessmentId ?? crypto.randomUUID();
@@ -395,14 +395,14 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       </p>
       <div className="page-head">
         <div>
-          <h1>{protocol.name}</h1>
+          <h1>{t(protocol.name)}</h1>
           <p className="lede">
-            {variant.label}. {scoringLabel(protocol)}. {variant.detail}
+            {t(variant.label)}. {t(scoringLabel(protocol))}. {t(variant.detail)}
           </p>
         </div>
         {assessmentId && attempts.length > 0 ? (
           <Link className="btn btn-ghost" href={`/report?id=${encodeURIComponent(assessmentId)}`}>
-            Open report
+            {t("Open report")}
           </Link>
         ) : null}
       </div>
@@ -450,7 +450,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
               ? () => {
                   setAssessmentId(null);
                   setDraft(null);
-                  setNotice("New session. Earlier attempts stay in their own report.");
+                  setNotice(t("New session. Earlier attempts stay in their own report."));
                 }
               : undefined
           }
@@ -467,7 +467,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           event.target.value = "";
           if (!picked) return;
           if (picked.size > 1024 * 1024 * 1024) {
-            setError("This video is larger than 1 GB. Trim it to the attempt and try again.");
+            setError(t("This video is larger than 1 GB. Trim it to the attempt and try again."));
             return;
           }
           openPlanCamera(picked);
@@ -476,9 +476,9 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
 
       {step === "checks" ? (
         <section>
-          <h2>Frame</h2>
+          <h2>{t("Frame")}</h2>
           <p className="note" style={{ marginTop: 12 }}>
-            Confirm the setup, then the camera opens full screen. {protocol.framing}
+            {t("Confirm the setup, then the camera opens full screen.")} {t(protocol.framing)}
           </p>
           <div style={{ marginTop: 12 }}>
             {CHECKS.map(([id, label]) => (
@@ -488,7 +488,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
                   checked={checks[id]}
                   onChange={() => setChecks((current) => ({ ...current, [id]: !current[id] }))}
                 />
-                {label}
+                {t(label)}
               </label>
             ))}
           </div>
@@ -500,10 +500,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
                 setChecks({ athlete: true, body: true, angle: true, light: true, marks: true })
               }
             >
-              Mark frame ready
+              {t("Mark frame ready")}
             </button>
             <button className="btn btn-primary" type="button" disabled={!frameReady} onClick={() => setStep("capture")}>
-              Continue to recording
+              {t("Continue to recording")}
             </button>
             <button className="btn btn-ghost" type="button" onClick={() => setStep("brief")}>
               Back
@@ -615,7 +615,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
 
       {attempts.length > 0 ? (
         <section className="block">
-          <h2>This session</h2>
+          <h2>{t("This session")}</h2>
           <AttemptTable
             protocol={protocol}
             attempts={attempts}
@@ -629,10 +629,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           {full && assessmentId ? (
             <div className="actions" style={{ marginTop: 20 }}>
               <Link className="btn btn-primary" href={`/report?id=${encodeURIComponent(assessmentId)}`}>
-                Finish and open report
+                {t("Finish and open report")}
               </Link>
               <Link className="btn btn-ghost" href={catalogHref(athlete.id)}>
-                Choose a test
+                {t("Choose a test")}
               </Link>
             </div>
           ) : null}
@@ -666,75 +666,76 @@ function Brief({
   onManual?: () => void;
   onSeparate?: () => void;
 }) {
+  const t = useT();
   return (
     <div className="grid-2">
       <section>
         {plan ? (
           <div className="capture-brief">
             <SetupDiagram kind={plan.diagram} />
-            <p className="capture-brief-place">{plan.placement}</p>
+            <p className="capture-brief-place">{t(plan.placement)}</p>
           </div>
         ) : null}
-        <p className="section-label">Objective</p>
-        <p>{protocol.objective}</p>
+        <p className="section-label">{t("Objective")}</p>
+        <p>{t(protocol.objective)}</p>
         <div className="block">
-          <p className="section-label">Instructions</p>
+          <p className="section-label">{t("Instructions")}</p>
           <ol className="quiet-list">
             {(plan?.setup?.length ? plan.setup : protocol.procedure).map((item) => (
-              <li key={item}>{item}</li>
+              <li key={item}>{t(item)}</li>
             ))}
           </ol>
         </div>
         <div className="actions" style={{ marginTop: 28 }}>
           <button className="btn btn-primary" type="button" disabled={full} onClick={onNext}>
             {full
-              ? "Session complete"
+              ? t("Session complete")
               : planCapture
-                ? "Open camera"
+                ? t("Open camera")
                 : timed
-                  ? "Open timer"
+                  ? t("Open timer")
                   : filmed
-                    ? "Check the frame"
-                    : "Enter result"}
+                    ? t("Check the frame")
+                    : t("Enter result")}
           </button>
           {onFile && !full ? (
             <button className="btn btn-ghost" type="button" onClick={onFile}>
-              Analyse a video
+              {t("Analyse a video")}
             </button>
           ) : null}
           {onManual && !full && (planCapture || timed) ? (
             <button className="btn btn-ghost" type="button" onClick={onManual}>
-              Enter manually
+              {t("Enter manually")}
             </button>
           ) : null}
           {onSeparate ? (
             <button className="btn btn-ghost" type="button" onClick={onSeparate}>
-              Start a separate session
+              {t("Start a separate session")}
             </button>
           ) : null}
         </div>
       </section>
       <section>
-        <p className="section-label">Equipment</p>
+        <p className="section-label">{t("Equipment")}</p>
         <ul className="quiet-list">
           {protocol.equipment.map((item) => (
-            <li key={item}>{item}</li>
+            <li key={item}>{t(item)}</li>
           ))}
         </ul>
         <div className="block">
-          <p className="section-label">A valid attempt</p>
+          <p className="section-label">{t("A valid attempt")}</p>
           <ul className="quiet-list">
             {protocol.valid.map((item) => (
-              <li key={item}>{item}</li>
+              <li key={item}>{t(item)}</li>
             ))}
           </ul>
         </div>
         {protocol.invalid.length > 0 ? (
           <div className="block">
-            <p className="section-label">Fouls</p>
+            <p className="section-label">{t("Fouls")}</p>
             <ul className="quiet-list">
               {protocol.invalid.map((item) => (
-                <li key={item}>{item}</li>
+                <li key={item}>{t(item)}</li>
               ))}
             </ul>
           </div>
@@ -795,7 +796,7 @@ function Review({
 
   return (
     <section>
-      <h2>Result</h2>
+      <h2>{t("Result")}</h2>
       {manual ? (
         <label className="field" style={{ maxWidth: 360 }}>
           <span className="field-label">{protocol.unit}</span>
@@ -847,7 +848,7 @@ function Review({
       {!manual && !recapture ? (
         <label className="check" style={{ marginTop: 16 }}>
           <input type="checkbox" checked={rejecting} onChange={() => setRejecting((value) => !value)} />
-          Mark this attempt invalid
+          {t("Mark this attempt invalid")}
         </label>
       ) : null}
       {rejecting ? (
@@ -880,11 +881,11 @@ function Review({
           )}
         </button>
         <button className="btn btn-ghost" type="button" disabled={saving} onClick={onRetake}>
-          Retake
+          {t("Retake")}
         </button>
         {onManualInstead ? (
           <button className="btn btn-ghost" type="button" disabled={saving} onClick={onManualInstead}>
-            Enter manually instead
+            {t("Enter manually instead")}
           </button>
         ) : null}
       </div>
@@ -913,15 +914,16 @@ function AttemptTable({
   bestId: string | null;
   mediaByAttempt: Record<string, string>;
 }) {
+  const t = useT();
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
             <th>#</th>
-            <th>Value</th>
-            <th>Status</th>
-            <th>Method</th>
+            <th>{t("Value")}</th>
+            <th>{t("Status")}</th>
+            <th>{t("Method")}</th>
             <th />
           </tr>
         </thead>

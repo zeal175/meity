@@ -407,7 +407,6 @@ function Shell({
           )}
           <div className="appbar-end">
             <ThemeSwitch />
-            <LanguageSwitch />
             <span className="appbar-meta">{coach ? t("Coach") : t("Athlete")}</span>
           </div>
         </header>

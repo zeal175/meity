@@ -131,28 +131,35 @@ export function langNativeName(lang: Lang): string {
 interface I18n {
   lang: Lang;
   setLang: (lang: Lang) => void;
+  /** null until storage is read; false on a first launch, before the user picks a language. */
+  chosen: boolean | null;
   t: Translate;
 }
 
 const Context = createContext<I18n>({
   lang: "en",
   setLang: () => {},
+  chosen: true,
   t: (text, params) => fill(text, params),
 });
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>("en");
+  const [chosen, setChosen] = useState<boolean | null>(null);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved === "ta" || saved === "en" || saved === "hi") setLangState(saved);
-      else if (saved) {
-        window.localStorage.removeItem(STORAGE_KEY);
+      if (saved === "ta" || saved === "en" || saved === "hi") {
+        setLangState(saved);
+        setChosen(true);
+        return;
       }
+      if (saved) window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // Storage blocked: stay in English.
     }
+    setChosen(false);
   }, []);
 
   useEffect(() => {
@@ -161,6 +168,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
+    setChosen(true);
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
     } catch {
@@ -169,7 +177,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const t = useCallback<Translate>((text, params) => translate(lang, text, params), [lang]);
-  const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t]);
+  const value = useMemo(() => ({ lang, setLang, chosen, t }), [lang, setLang, chosen, t]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 

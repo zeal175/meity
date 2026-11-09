@@ -3562,3 +3562,26 @@ html[data-palette="aura"] .info-btn { border-color: #b8c4ff; }
 .btn-sm { min-height: 36px; height: 36px; padding: 0 14px; font-size: 13px; width: auto; }
 .video-actions { display: flex; gap: 8px; width: 100%; justify-content: flex-end; }
 .menu-sheet .meta, .list-sheet .meta { color: var(--muted); }
+
+/* First-launch language chooser */
+.lang-chooser {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+  min-height: 100%;
+  padding-top: calc(32px + env(safe-area-inset-top));
+}
+.lang-chooser-logo { display: flex; justify-content: center; }
+.lang-chooser-title {
+  margin: 0;
+  text-align: center;
+  font-size: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lang-chooser-title span { font-size: 18px; font-weight: 400; color: var(--muted); }
+.lang-chooser-list { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.lang-chooser-btn { width: 100%; font-size: 18px; }
+.lang-chooser-note { text-align: center; display: flex; flex-direction: column; gap: 4px; }
