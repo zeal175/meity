@@ -121,14 +121,14 @@ export interface ClipRecorder {
   stop(): Promise<Blob | null>;
 }
 
-/** Records the camera stream at about 720p quality. Returns null where recording is unsupported. */
+/** Records the camera stream at about 720p / 6 Mbit/s. Returns null where recording is unsupported. */
 export function startClip(stream: MediaStream): ClipRecorder | null {
   const withAudio = stream.getAudioTracks().length > 0;
   const type = pickRecorderType(withAudio);
   if (!type) return null;
   let recorder: MediaRecorder;
   try {
-    recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 2_500_000, audioBitsPerSecond: 64_000 });
+    recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 6_000_000, audioBitsPerSecond: 64_000 });
   } catch {
     return null;
   }

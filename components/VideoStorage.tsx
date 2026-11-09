@@ -17,6 +17,7 @@ export function VideoStorage() {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [showInfo, setShowInfo] = useState(false);
 
   const clips = db?.media.filter((item) => item.kind === "clip") ?? [];
   const bytes = clips.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
@@ -48,40 +49,47 @@ export function VideoStorage() {
 
   if (!db) return null;
   return (
-    <section className="block no-print">
-      <h2>{t("Saved videos")}</h2>
-      <div className="facts" style={{ marginTop: 12 }}>
-        <p>
-          <span>{t("Attempt videos")}</span>
+    <div className="menu-sheet video-compact no-print">
+      <div className="settings-stat">
+        <span className="video-title">
+          {t("Saved videos")}
+          <button
+            type="button"
+            className="info-btn"
+            aria-label={t("About saved videos")}
+            aria-expanded={showInfo}
+            onClick={() => setShowInfo((v) => !v)}
+          >
+            i
+          </button>
+        </span>
+        <strong>
           {clips.length} · {formatBytes(bytes)}
-        </p>
-        {estimate ? (
-          <p>
-            <span>{t("App storage used")}</span>
-            {t("{used} of {free} available", { used: formatBytes(estimate.usage), free: formatBytes(estimate.quota) })}
-          </p>
-        ) : null}
-      </div>
-      <p className="note" style={{ marginTop: 12 }}>
-        {t("Deleting the videos keeps every result and its key frame. Keep the videos you may need as evidence.")}
-      </p>
-      {note ? <p className="note">{note}</p> : null}
-      <div className="actions" style={{ marginTop: 16 }}>
+        </strong>
         {confirming ? (
-          <>
-            <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void remove()}>
+          <span className="video-actions">
+            <button className="btn btn-primary btn-sm" type="button" disabled={busy} onClick={() => void remove()}>
               {t("Delete {n} videos", { n: clips.length })}
             </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => setConfirming(false)}>
               {t("Cancel")}
             </button>
-          </>
+          </span>
         ) : (
-          <button className="btn btn-ghost" type="button" disabled={!clips.length} onClick={() => setConfirming(true)}>
-            {t("Delete saved videos")}
+          <button className="btn btn-ghost btn-sm" type="button" disabled={!clips.length} onClick={() => setConfirming(true)}>
+            {t("Delete")}
           </button>
         )}
       </div>
-    </section>
+      {showInfo ? (
+        <p className="note fold-body">
+          {t("Deleting the videos keeps every result and its key frame. Keep the videos you may need as evidence.")}
+          {estimate
+            ? ` ${t("{used} of {free} available", { used: formatBytes(estimate.usage), free: formatBytes(estimate.quota) })}`
+            : ""}
+        </p>
+      ) : null}
+      {note ? <p className="note fold-body">{note}</p> : null}
+    </div>
   );
 }

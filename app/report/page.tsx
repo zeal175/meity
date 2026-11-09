@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect } from "react";
 import { Evidence } from "@/components/Evidence";
 import { Logo } from "@/components/Icons";
-import { Screen } from "@/components/Screen";
+import { BrandKicker, Screen } from "@/components/Screen";
 import { bmiReading } from "@/lib/bmi";
 import {
   ageGroup,
@@ -24,13 +24,14 @@ import {
 import { formatGeo } from "@/lib/geo";
 import { localeOf, useI18n, useT } from "@/lib/i18n";
 import { printDocument } from "@/lib/native";
+import { canAccessAthlete } from "@/lib/role";
 import { attemptsFor, canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
 import type { Attempt, AttemptEvent } from "@/lib/types";
 
 export default function ReportPage() {
   return (
-    <Suspense fallback={<Screen><p className="kicker">AthleteVision</p></Screen>}>
+    <Suspense fallback={<Screen><BrandKicker /></Screen>}>
       <ReportBody />
     </Suspense>
   );
@@ -47,13 +48,19 @@ function ReportBody() {
 
   useEffect(() => {
     document.title =
-      athlete && protocol ? `${t(protocol.name)} · ${t("Report")} · AthleteVision` : `${t("Report")} · AthleteVision`;
+      athlete && protocol
+        ? `${t(protocol.name)} · ${t("Report")} · ${t("AthleteVision")}`
+        : `${t("Report")} · ${t("AthleteVision")}`;
   }, [athlete, protocol, t]);
+
+  const allowed = db && assessment ? canAccessAthlete(db, assessment.athleteId) : false;
 
   return (
     <Screen>
       {!assessment || !athlete || !protocol || !db ? (
         db ? <p>{t("This report is not on this device.")}</p> : null
+      ) : !allowed ? (
+        <p>{t("You can only open your own reports in athlete mode.")}</p>
       ) : (
         <Report assessmentId={assessment.id} />
       )}
@@ -89,7 +96,7 @@ function Report({ assessmentId }: { assessmentId: string }) {
         <div className="report-intro">
           <div className="brand card-brand">
             <Logo size={32} />
-            AthleteVision
+            {t("AthleteVision")}
           </div>
           <p className="kicker">{t("Assessment report")}</p>
           <h1>{athlete.name}</h1>
@@ -112,7 +119,7 @@ function Report({ assessmentId }: { assessmentId: string }) {
           </div>
           {allowed ? (
             <Link
-              className="btn btn-aura"
+              className="btn btn-primary"
               href={`/assess/session?athleteId=${encodeURIComponent(athlete.id)}&testCode=${encodeURIComponent(protocol.code)}`}
             >
               {t("Test again")}
@@ -161,7 +168,9 @@ function Report({ assessmentId }: { assessmentId: string }) {
         </p>
         <p>
           <span>{t("Sync")}</span>
-          {t("On this device, not uploaded")}
+          {assessment.syncStatus === "synced"
+            ? t("Synced on device (no upload)")
+            : t("On this device, not uploaded")}
         </p>
       </div>
 

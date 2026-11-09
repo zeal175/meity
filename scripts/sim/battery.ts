@@ -141,6 +141,10 @@ export function simSitReach(o: {
   kneeBent?: boolean;
   creep?: boolean;
   mask?: boolean;
+  /** The hands rest on the feet: the person mask runs on past the fingertips into the foot. */
+  handsOnFeet?: boolean;
+  /** How long the furthest point is held (ms); 2600 by default. */
+  holdMs?: number;
 }): Sim {
   const W = 1280;
   const H = 720;
@@ -152,10 +156,11 @@ export function simSitReach(o: {
   const reach = (t: number): number => {
     const s = t / 1000;
     if (o.creep) return s < 1.5 ? 15 : Math.min(15 + (s - 1.5) * 1.5, 40) - (s > 12 ? (s - 12) * 6 : 0);
+    const back = 3.5 + (o.holdMs ?? 2600) / 1000;
     if (s < 1.5) return 15;
     if (s < 3.5) return 15 + (o.holdCm - 15) * smooth((s - 1.5) / 2);
-    if (s < 6.1) return o.holdCm + 0.2 * Math.sin(s * 7);
-    if (s < 7.1) return o.holdCm - (o.holdCm - 18) * smooth(s - 6.1);
+    if (s < back) return o.holdCm + 0.2 * Math.sin(s * 7);
+    if (s < back + 1) return o.holdCm - (o.holdCm - 18) * smooth(s - back);
     return 18;
   };
   const body = (t: number) => {
@@ -193,6 +198,7 @@ export function simSitReach(o: {
                 bandDist(p, b.Sh, b.E) <= 9 ||
                 bandDist(p, b.E, b.Wr) <= 8 ||
                 bandDist(p, b.Wr, b.F) <= 6 ||
+                (o.handsOnFeet === true && x >= b.F.x - 12 && x <= b.F.x + 140 && y >= b.F.y - 70 && y <= b.F.y + 60) ||
                 (x >= 180 && x <= 500 && y >= 530 && y <= 560)
               );
             });
@@ -225,6 +231,10 @@ export function simVerticalJump(o: {
   seed?: number;
   shuffle?: boolean;
   heelsUpReach?: boolean;
+  /** From 3.05 s the feet sit this much higher in the picture: turned or moved after the standing reach. */
+  stanceShiftCm?: number;
+  /** Feet pointing at the camera: heel and toe one above the other, the toe lower in the picture. */
+  feetToCamera?: boolean;
 }): Sim & { flightCm: number } {
   const W = 720;
   const H = 1280;
@@ -273,6 +283,11 @@ export function simVerticalJump(o: {
   const pose = (t: number): Pose => {
     const st = state(t);
     const X = (x: number) => x + st.shift * ppc;
+    const lift = o.stanceShiftCm && t >= 3050 ? o.stanceShiftCm : 0;
+    // Facing the camera, the floor rises away from it: the heel shows 9 cm above the toe when flat.
+    const heelX = (x: number) => (o.feetToCamera ? x + 12 : x);
+    const toeX = (x: number) => (o.feetToCamera ? x - 55 : x);
+    const heelUp = o.feetToCamera ? 9 : 0;
     const sh = 122 + st.off;
     const up = { e: sh + 28, w: sh + 53 };
     const down = { e: sh - 27, w: sh - 50 };
@@ -285,15 +300,15 @@ export function simVerticalJump(o: {
       wrist: { x: X(363 + 5 * (1 - st.arm)), y: yAt(wY) },
       hip: { x: X(355), y: yAt(80 + st.off) },
       knee: { x: X(365), y: yAt(45 + st.off) },
-      ankle: { x: X(350), y: yAt(st.feet + 8 + 0.75 * st.heel) },
-      heel: { x: X(340), y: yAt(st.feet + st.heel) },
-      toe: { x: X(409), y: yAt(st.feet) },
+      ankle: { x: X(350), y: yAt(st.feet + lift + 8 + 0.75 * st.heel) },
+      heel: { x: X(heelX(340)), y: yAt(st.feet + lift + heelUp + st.heel) },
+      toe: { x: X(toeX(409)), y: yAt(st.feet + lift) },
       far: {
         elbow: { x: X(358), y: yAt(sh - 27) },
         wrist: { x: X(362), y: yAt(sh - 50) },
-        ankle: { x: X(345), y: yAt(st.feet + 8 + 0.75 * st.heel) },
-        heel: { x: X(335), y: yAt(st.feet + st.heel) },
-        toe: { x: X(404), y: yAt(st.feet) },
+        ankle: { x: X(345), y: yAt(st.feet + lift + 8 + 0.75 * st.heel) },
+        heel: { x: X(heelX(335)), y: yAt(st.feet + lift + heelUp + st.heel) },
+        toe: { x: X(toeX(404)), y: yAt(st.feet + lift) },
       },
     };
     return withNoise(j, "left", r, o.noisePx ?? 1.5, 0.6);
@@ -541,7 +556,14 @@ export function simMedicineBall(o: { vx: number; vy: number; fps?: number; seed?
 
 // ---------------------------------------------------------------- 30 m sprint
 
-export function simSprint(o: { fps?: number; seed?: number; fidgetAt?: number | null; neverStill?: boolean }): Sim {
+export function simSprint(o: {
+  fps?: number;
+  seed?: number;
+  fidgetAt?: number | null;
+  neverStill?: boolean;
+  /** A hand-held phone: the whole picture changes between frames, throughout or during the run only. */
+  cameraMoves?: "always" | "run";
+}): Sim {
   const W = 1280;
   const H = 720;
   const fps = o.fps ?? 60;
@@ -584,7 +606,8 @@ export function simSprint(o: { fps?: number; seed?: number; fidgetAt?: number | 
       }
     }
     prevT = t;
-    return { t, poses: [], motion: { energy: blobs.length ? 0.01 : 0, blobs, gw, gh, sx, sy } };
+    const moving = o.cameraMoves === "always" || (o.cameraMoves === "run" && t >= t0 + 500 && t < t0 + 2500);
+    return { t, poses: [], motion: { energy: moving ? 0.3 + 0.2 * r() : blobs.length ? 0.01 : 0, blobs, gw, gh, sx, sy } };
   });
   return {
     steps,

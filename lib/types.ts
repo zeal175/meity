@@ -27,6 +27,12 @@ export interface Session {
   role: Role;
   organisation: string;
   signedInAt: string;
+  /** Local login email. Not verified against a server in this build. */
+  email?: string | null;
+  /** Dummy Aadhaar ID for the demo login form. Not e-KYC; never uploaded. */
+  aadhaarId?: string | null;
+  /** Athlete mode only: the single self profile on this device. */
+  selfAthleteId?: string | null;
 }
 
 export interface Athlete {

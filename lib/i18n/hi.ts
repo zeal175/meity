@@ -4,7 +4,9 @@
 // `npm run check` lists UI strings that have no entry here.
 export const HI: Record<string, string> = {
   // ---------- General ----------
-  AthleteVision: "AthleteVision",
+  AthleteVision: "एथलीटविज़न",
+  "AthleteVision Team": "एथलीटविज़न टीम",
+  Assessment: "आकलन",
   Back: "वापस",
   Cancel: "रद्द करें",
   Close: "बंद करें",
@@ -55,6 +57,21 @@ export const HI: Record<string, string> = {
   "Record your own tests and read the history on this device.": "अपने टेस्ट रिकॉर्ड करें और इस डिवाइस पर अपना रिकॉर्ड देखें।",
   "Your name": "आपका नाम",
   "School or academy": "स्कूल या अकादमी",
+  Email: "ईमेल",
+  Password: "पासवर्ड",
+  "Aadhaar ID (demo)": "आधार ID (डेमो)",
+  "Sign in": "साइन इन",
+  "Enter a valid email address.": "एक मान्य ईमेल पता लिखें।",
+  "Password must be at least 6 characters.": "पासवर्ड कम से कम 6 अक्षर का होना चाहिए।",
+  "Enter a 12-digit Aadhaar ID (demo only).": "12 अंकों का आधार ID लिखें (केवल डेमो)।",
+  "Wrong password for this demo account.": "इस डेमो खाते का पासवर्ड गलत है।",
+  "Local login only. Aadhaar is a dummy field — no e-KYC and nothing is uploaded.":
+    "केवल लोकल लॉगिन। आधार एक डमी फ़ील्ड है — कोई e-KYC नहीं और कुछ अपलोड नहीं होता।",
+  "Fill coach demo": "कोच डेमो भरें",
+  "Fill athlete demo": "एथलीट डेमो भरें",
+  "Demo coach": "डेमो कोच",
+  "Demo athlete": "डेमो एथलीट",
+  "Aadhaar (demo)": "आधार (डेमो)",
   "This build keeps a local session. Google sign-in arrives with the account layer.":
     "यह संस्करण सत्र इसी डिवाइस पर रखता है। Google साइन-इन खाता सुविधा के साथ आएगा।",
   "This page is not in the app.": "यह पेज ऐप में नहीं है।",
@@ -140,6 +157,27 @@ export const HI: Record<string, string> = {
   "Under 18. A guardian grants consent before any recording.": "18 से कम। किसी भी रिकॉर्डिंग से पहले अभिभावक सहमति देते हैं।",
   "Guardian on file: {name}.": "दर्ज अभिभावक: {name}।",
   "Add a guardian name first.": "पहले अभिभावक का नाम जोड़ें।",
+  "Guardian name is required for athletes under 18.": "18 वर्ष से कम खिलाड़ियों के लिए अभिभावक का नाम आवश्यक है।",
+  "Required for athletes under 18. Linked to date of birth.":
+    "18 से कम आयु के खिलाड़ियों के लिए आवश्यक। जन्म तिथि से जुड़ा है।",
+  "Guardian is not required for adults (18 or over).": "वयस्कों (18 या अधिक) के लिए अभिभावक आवश्यक नहीं है।",
+  "Not required for adults (18 or over)": "वयस्कों (18 या अधिक) के लिए आवश्यक नहीं",
+  "Update the profile, then save. You will return to the athlete page.":
+    "प्रोफ़ाइल अपडेट करें, फिर सहेजें। आप खिलाड़ी पृष्ठ पर वापस जाएँगे।",
+  "Update the fields below, then save.": "नीचे के फ़ील्ड अपडेट करें, फिर सहेजें।",
+  "Editing below": "नीचे संपादन",
+  "Opening edit…": "संपादन खुल रहा है…",
+  "Profile saved.": "प्रोफ़ाइल सहेजी गई।",
+  "Consent granted. You can start a test.": "सहमति मिल गई। आप परीक्षण शुरू कर सकते हैं।",
+  "Consent revoked. Grant consent again before starting a test.":
+    "सहमति वापस ली गई। परीक्षण शुरू करने से पहले फिर से सहमति दें।",
+  "Consent revoked. Grant it again to test.": "सहमति वापस ली गई। परीक्षण के लिए फिर दें।",
+  "Consent revoked. Grant it again below to start a test.":
+    "सहमति वापस ली गई। परीक्षण शुरू करने के लिए नीचे फिर दें।",
+  "Next step: grant consent again below, then open a test from the battery.":
+    "अगला कदम: नीचे फिर से सहमति दें, फिर बैटरी से एक परीक्षण खोलें।",
+  "Reach out / feedback": "संपर्क / प्रतिक्रिया",
+  "Language set to {name}.": "भाषा {name} पर सेट की गई।",
   "{name} can grant consent directly.": "{name} स्वयं सहमति दे सकते हैं।",
   "Add a guardian name on the profile before consent.": "सहमति से पहले प्रोफ़ाइल में अभिभावक का नाम जोड़ें।",
   "Capture allowed": "रिकॉर्डिंग की अनुमति है",
@@ -183,6 +221,9 @@ export const HI: Record<string, string> = {
   "Nothing recorded yet.": "अभी कुछ दर्ज नहीं हुआ।",
   "This session": "यह सत्र",
   "Sign out": "साइन आउट",
+  "Account & about": "खाता और जानकारी",
+  "About saved videos": "सहेजे गए वीडियो के बारे में",
+  "Delete": "हटाएँ",
   "Clear this device": "यह डिवाइस साफ़ करें",
   "Removes the session, profiles, consent, results and saved videos from this phone.":
     "इस फ़ोन से सत्र, प्रोफ़ाइल, सहमति, परिणाम और सहेजे गए वीडियो हटा देता है।",
@@ -228,6 +269,7 @@ export const HI: Record<string, string> = {
   "This assessment could not be opened.": "यह आकलन खुल नहीं सका।",
   "Continuing the open session from the last two hours.": "पिछले दो घंटे का खुला सत्र जारी है।",
   Protocol: "प्रोटोकॉल",
+  Instructions: "निर्देश",
   Capture: "रिकॉर्ड",
   Time: "समय",
   Enter: "दर्ज करें",
@@ -271,7 +313,7 @@ export const HI: Record<string, string> = {
   Valid: "मान्य",
   "Recapture required": "दोबारा रिकॉर्ड करें",
   "From a video": "वीडियो से",
-  "BMI {bmi}": "BMI {bmi}",
+  "BMI {bmi}": "बीएमआई {bmi}",
   "Frame used for the result, with the measurement drawn on it": "परिणाम के लिए इस्तेमाल हुआ फ़्रेम, उस पर बना माप",
   "Capture quality": "रिकॉर्डिंग गुणवत्ता",
   "Below {n} the app asks for a retake. This scores how well the camera saw the attempt, not the athlete.":
@@ -786,6 +828,10 @@ export const HI: Record<string, string> = {
   "Furthest point held for {s} s, read from the hand landmarks.": "सबसे दूर का बिंदु {s} सेकंड रोका गया, हाथ के बिंदुओं से पढ़ा गया।",
   "The hands went further for a moment without holding it; only the held point counts.": "हाथ एक पल के लिए आगे गए पर रुके नहीं; केवल रोका गया बिंदु माना जाता है।",
   "Measure height first for a better fingertip estimate.": "उँगलियों के सिरे के बेहतर अनुमान के लिए पहले लंबाई मापें।",
+  "The fingertips could not be told apart from the feet.": "उँगलियों के सिरे पैरों से अलग नहीं दिखे।",
+  "Keep the palms flat on the tape with the fingers straight, and reach along the tape rather than holding the feet.": "हथेलियाँ टेप पर सपाट और उँगलियाँ सीधी रखें, और पैर पकड़ने के बजाय टेप के साथ आगे पहुँचें।",
+  "Reached {cm} cm but held it for {s} s.": "{cm} सेमी तक पहुँचे, पर केवल {s} सेकंड रोका।",
+  "Hold the furthest point still for 2 seconds.": "सबसे दूर के बिंदु पर 2 सेकंड स्थिर रुकें।",
 
   // ---------- Live analysis: vertical jump ----------
   "Reach up the wall, heels down, and hold still": "दीवार पर ऊपर पहुँचें, एड़ियाँ नीचे, और स्थिर रहें",
@@ -856,6 +902,8 @@ export const HI: Record<string, string> = {
   "The throw line or tape marks are missing. Tap them again.": "थ्रो रेखा या टेप के निशान नहीं मिले। उन पर फिर से टैप करें।",
   "The ball landed outside the picture. Move the phone back, or enter the distance by hand.": "गेंद तस्वीर के बाहर गिरी। फ़ोन पीछे करें, या दूरी हाथ से दर्ज करें।",
   "No throw was seen. Keep the athlete and the landing area in the picture.": "कोई थ्रो नहीं दिखा। खिलाड़ी और लैंडिंग क्षेत्र को तस्वीर में रखें।",
+  "The ball was lost before it landed. Move the phone back so the whole flight is in the picture, against a plain background if possible, or enter the distance by hand.":
+    "गेंद ज़मीन पर गिरने से पहले दिखनी बंद हो गई। फ़ोन पीछे करें ताकि पूरी उड़ान तस्वीर में रहे, हो सके तो सादी पृष्ठभूमि के सामने, या दूरी हाथ से दर्ज करें।",
   "The ball was not followed to the ground. Film against a plain background, or enter the distance by hand.":
     "गेंद को ज़मीन तक ट्रैक नहीं किया जा सका। सादी पृष्ठभूमि के सामने रिकॉर्ड करें, या दूरी हाथ से दर्ज करें।",
   "The landing was read too close to the line. Check the tape marks, or enter the distance by hand.": "लैंडिंग रेखा के बहुत पास पढ़ी गई। टेप के निशान जाँचें, या दूरी हाथ से दर्ज करें।",
@@ -879,6 +927,9 @@ export const HI: Record<string, string> = {
   "The runner was never still behind the line, so the first movement could not be timed.": "धावक रेखा के पीछे कभी स्थिर नहीं हुआ, इसलिए पहली हरकत का समय नहीं लिया जा सका।",
   "No start was seen.": "कोई शुरुआत नहीं दिखी।",
   "The runner left the picture before the finish line. Move the phone back.": "धावक फ़िनिश रेखा से पहले तस्वीर से बाहर चला गया। फ़ोन पीछे करें।",
+  "The camera moved. Put the phone on a stand and keep it still.": "कैमरा हिल गया। फ़ोन को स्टैंड पर रखें और स्थिर रखें।",
+  "The camera moved during the run, so the time cannot be trusted. Put the phone on a stand and keep it still.":
+    "दौड़ के दौरान कैमरा हिल गया, इसलिए समय भरोसेमंद नहीं है। फ़ोन को स्टैंड पर रखें और स्थिर रखें।",
   "The runner was lost before the finish line.": "फ़िनिश रेखा से पहले धावक नज़र से बाहर हो गया।",
   "The time is too short for 30 m. Check the line taps.": "30 मी के लिए समय बहुत कम है। रेखाओं के टैप जाँचें।",
   "Someone else was moving on the track; one runner at a time.": "ट्रैक पर कोई और भी हिल रहा था; एक बार में एक धावक।",
@@ -945,13 +996,6 @@ export const HI: Record<string, string> = {
   "Sunlight mode": "धूप मोड",
   "Aura mode": "आभा मोड",
   "Charcoal mode": "चारकोल मोड",
-  "Dark mode": "डार्क मोड",
-  "Light mode": "लाइट मोड",
-  "Charcoal": "चारकोल",
-  "Aura": "आभा",
-  "Color palette": "रंग पैलेट",
-  "Charcoal keeps the orange accent. Aura uses the lime–lavender brand look. On phone installs, the home-screen icon follows this choice. Dark and light stay on the sun/moon control.":
-    "चारकोल नारंगी उच्चारण रखता है। आभा चूना–लैवेंडर ब्रांड लुक इस्तेमाल करता है। फ़ोन इंस्टॉल पर होम-स्क्रीन आइकन इसी विकल्प के साथ बदलता है। डार्क और लाइट सूरज/चाँद नियंत्रण पर रहते हैं।",
 
   // ---------- Assessment report ----------
   Report: "रिपोर्ट",
@@ -1040,4 +1084,62 @@ export const HI: Record<string, string> = {
   "Stored assessment data uses an unsupported version.": "सहेजा गया आकलन डेटा असमर्थित संस्करण का है।",
   "Local storage could not be opened.": "लोकल स्टोरेज नहीं खुल सका।",
   "Local storage failed.": "लोकल स्टोरेज विफल रहा।",
+
+  // ---------- Athlete mode + settings additions ----------
+  "Dark or light": "डार्क या लाइट",
+  "Danger zone": "खतरे का क्षेत्र",
+  "End this session on the phone": "फ़ोन पर यह सत्र समाप्त करें",
+  "1 result on this device": "इस डिवाइस पर 1 परिणाम",
+  "{n} results on this device": "इस डिवाइस पर {n} परिणाम",
+  "Your profile and results stay on this device. Start a test when consent is on.":
+    "आपकी प्रोफ़ाइल और परिणाम इस डिवाइस पर रहते हैं। सहमति चालू होने पर परीक्षण शुरू करें।",
+  "My profile": "मेरी प्रोफ़ाइल",
+  "My activity": "मेरी गतिविधि",
+  "No profile yet. Create yours to record tests on this phone.":
+    "अभी कोई प्रोफ़ाइल नहीं है। इस फ़ोन पर परीक्षण रिकॉर्ड करने के लिए अपनी प्रोफ़ाइल बनाएँ।",
+  "Profile saved on this device.": "प्रोफ़ाइल इस डिवाइस पर सहेजी गई।",
+  "You already have a profile on this device.": "इस डिवाइस पर आपकी प्रोफ़ाइल पहले से है।",
+  "This is your profile on this phone. Age group comes from date of birth. Under 18 needs a guardian before any test.":
+    "यह इस फ़ोन पर आपकी प्रोफ़ाइल है। आयु समूह जन्म तिथि से आता है। 18 से कम आयु पर किसी भी परीक्षण से पहले अभिभावक आवश्यक है।",
+  "You can only open your own profile in athlete mode.": "एथलीट मोड में आप केवल अपनी प्रोफ़ाइल खोल सकते हैं।",
+  "You can only open your own reports in athlete mode.": "एथलीट मोड में आप केवल अपनी रिपोर्ट खोल सकते हैं।",
+  "Only your own results appear here. They stay on this device and are not uploaded.":
+    "यहाँ केवल आपके अपने परिणाम दिखते हैं। वे इस डिवाइस पर रहते हैं और अपलोड नहीं होते।",
+  "No tests recorded yet.": "अभी कोई परीक्षण रिकॉर्ड नहीं हुआ।",
+  "Color palette": "रंग पैलेट",
+  "Light mode": "लाइट मोड",
+  "Dark mode": "डार्क मोड",
+  "Charcoal keeps the orange accent. Aura uses the lime–lavender brand look. On phone installs, the home-screen icon follows this choice. Dark and light stay on the sun/moon control.":
+    "चारकोल नारंगी अक्सेंट रखता है। ऑरा चूने–लैवेंडर ब्रांड लुक उपयोग करता है। फ़ोन इंस्टॉल पर होम-स्क्रीन आइकन इसी चुनाव का पालन करता है। डार्क और लाइट सूरज/चाँद नियंत्रण पर रहते हैं।",
+  "{n} not counted": "{n} गिने नहीं गए",
+  "{s} s left · {n} not counted": "{s} से. शेष · {n} गिने नहीं गए",
+  "Put the elbows flat on the mat before each sit-up": "हर सिट-अप से पहले कोहनियाँ चटाई पर सपाट रखें",
+  "Keep the fingers clasped behind the neck": "उंगलियाँ गर्दन के पीछे जकड़ी रखें",
+  "Do not push off the floor with an elbow": "कोहनी से फर्श धकेलकर न उठें",
+
+  // ---------- About, offline, sync stub ----------
+  About: "परिचय",
+  "Team": "टीम",
+  Version: "संस्करण",
+  "Build date": "बिल्ड तिथि",
+  "App version {v}": "ऐप संस्करण {v}",
+  "Built {d}": "बिल्ड {d}",
+  "Offline readiness": "ऑफ़लाइन तैयारी",
+  "On this phone": "इस फ़ोन पर",
+  Online: "ऑनलाइन",
+  Offline: "ऑफ़लाइन",
+  "Pose models on device": "डिवाइस पर पोज़ मॉडल",
+  "Ready for airplane mode": "एयरप्लेन मोड के लिए तैयार",
+  "Models missing from the app bundle": "ऐप बंडल में मॉडल नहीं मिले",
+  "Check again": "फिर जाँचें",
+  "For the offline demo: turn on airplane mode, reopen the app, run two tests, and open the report card. Pose models load from this phone, not the network.":
+    "ऑफ़लाइन डेमो के लिए: एयरप्लेन मोड चालू करें, ऐप फिर खोलें, दो परीक्षण चलाएँ, और रिपोर्ट कार्ड खोलें। पोज़ मॉडल नेटवर्क से नहीं, इस फ़ोन से लोड होते हैं।",
+  "Simulate sync": "सिंक का अभ्यास",
+  "Marks queued results as synced on this phone. No video or score is uploaded. Use this only to show the reconnect step in a demo.":
+    "कतारबद्ध परिणामों को इस फ़ोन पर सिंक हुआ चिह्नित करता है। कोई वीडियो या स्कोर अपलोड नहीं होता। केवल डेमो में पुनः कनेक्ट चरण दिखाने के लिए उपयोग करें।",
+  "Sync simulated. Videos stayed on this phone.": "सिंक का अभ्यास हो गया। वीडियो इसी फ़ोन पर रहे।",
+  "Nothing was queued to sync.": "सिंक के लिए कुछ कतार में नहीं था।",
+  "Synced on device (no upload)": "डिवाइस पर सिंक (अपलोड नहीं)",
+  Queued: "कतार में",
+  Tamil: "தமிழ்",
 };

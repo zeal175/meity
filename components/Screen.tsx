@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import type { Assessment, Session } from "@/lib/types";
-import { useI18n, useT } from "@/lib/i18n";
+import { LANG_ORDER, langNativeName, translate, useI18n, useT, type Lang } from "@/lib/i18n";
 import {
   captureChromeOpen,
   consumeNavDirection,
@@ -15,6 +15,7 @@ import {
   type NavDirection,
 } from "@/lib/navMotion";
 import { syncLauncherIcon, syncSystemBars } from "@/lib/native";
+import { isCoach, scopedAssessments } from "@/lib/role";
 import { useStore } from "@/lib/store";
 import {
   applyAppearance,
@@ -26,6 +27,7 @@ import {
   type AppearanceId,
 } from "@/lib/theme";
 import { BootLogo, IconAthletes, IconBack, IconMoon, IconQueue, IconShield, IconSun, Logo } from "./Icons";
+import { useToast } from "./Toast";
 
 export function Phone({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) {
   return (
@@ -38,8 +40,14 @@ export function Phone({ children, footer }: { children: React.ReactNode; footer?
   );
 }
 
-export function Loading({ label = "AthleteVision" }: { label?: string } = {}) {
-  const title = label || "AthleteVision";
+export function BrandKicker() {
+  const t = useT();
+  return <p className="kicker">{t("AthleteVision")}</p>;
+}
+
+export function Loading({ label }: { label?: string } = {}) {
+  const t = useT();
+  const title = label || t("AthleteVision");
   return (
     <Phone>
       <main className="screen screen-loading">
@@ -66,8 +74,13 @@ function backTarget(
 ): string | null {
   const base = normalizePath(path);
   if (base === "/athletes" || base === "/queue" || base === "/privacy") return null;
+  if (base === "/about") return "/privacy";
   if (base === "/athletes/new") return "/athletes";
   if (base === "/athletes/detail") return "/athletes";
+  if (base === "/athletes/edit") {
+    const athleteId = search.get("id");
+    return athleteId ? `/athletes/detail?id=${encodeURIComponent(athleteId)}` : "/athletes";
+  }
   if (base === "/athletes/card") {
     const athleteId = search.get("id");
     return athleteId ? `/athletes/detail?id=${encodeURIComponent(athleteId)}` : "/athletes";
@@ -88,6 +101,8 @@ function backTarget(
   return "/athletes";
 }
 
+const HUB_TABS = ["/athletes", "/queue", "/privacy"] as const;
+
 function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivElement | null>) {
   const router = useRouter();
 
@@ -103,11 +118,11 @@ function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivE
     function resetTransform() {
       const node = pageRef.current;
       if (!node) return;
-      node.style.transition = "transform 0.4s cubic-bezier(0.22, 1, 0.36, 1)";
+      node.style.transition = "transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)";
       node.style.transform = "";
       window.setTimeout(() => {
         if (node) node.style.transition = "";
-      }, 420);
+      }, 300);
     }
 
     function onStart(event: TouchEvent) {
@@ -149,11 +164,11 @@ function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivE
       if (!active) return;
       active = false;
       const width = window.innerWidth || 1;
-      if (dx > width * 0.3) {
+      if (dx > width * 0.28) {
         markNavDirection("pop");
         const node = pageRef.current;
         if (node) {
-          node.style.transition = "transform 0.36s cubic-bezier(0.22, 1, 0.36, 1)";
+          node.style.transition = "transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)";
           node.style.transform = `translate3d(${width}px, 0, 0)`;
         }
         router.push(target);
@@ -176,6 +191,81 @@ function useEdgeSwipeBack(back: string | null, pageRef: React.RefObject<HTMLDivE
   }, [back, pageRef, router]);
 }
 
+/** Swipe left/right across Athletes · Queue · Settings on hub screens. */
+function useHubSwipe(hub: boolean, base: string) {
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!hub || prefersReducedMotion()) return;
+    const index = HUB_TABS.indexOf(base as (typeof HUB_TABS)[number]);
+    if (index < 0) return;
+    let active = false;
+    let startX = 0;
+    let startY = 0;
+    let dx = 0;
+
+    function onStart(event: TouchEvent) {
+      if (captureChromeOpen()) return;
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest("input, textarea, select, button, a, label, .sheet, .cam-stage")
+      ) {
+        return;
+      }
+      // Avoid fighting the left-edge back gesture area on nested pages; hub has no back.
+      active = true;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      dx = 0;
+    }
+
+    function onMove(event: TouchEvent) {
+      if (!active) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      dx = touch.clientX - startX;
+      const dy = Math.abs(touch.clientY - startY);
+      if (dy > 40 && Math.abs(dx) < 24) {
+        active = false;
+        dx = 0;
+      }
+    }
+
+    function onEnd() {
+      if (!active) return;
+      active = false;
+      const width = window.innerWidth || 1;
+      if (Math.abs(dx) < width * 0.22) {
+        dx = 0;
+        return;
+      }
+      if (dx < 0 && index < HUB_TABS.length - 1) {
+        markNavDirection("push");
+        router.push(HUB_TABS[index + 1]);
+      } else if (dx > 0 && index > 0) {
+        markNavDirection("pop");
+        router.push(HUB_TABS[index - 1]);
+      }
+      dx = 0;
+    }
+
+    document.addEventListener("touchstart", onStart, { passive: true });
+    document.addEventListener("touchmove", onMove, { passive: true });
+    document.addEventListener("touchend", onEnd);
+    document.addEventListener("touchcancel", onEnd);
+    return () => {
+      document.removeEventListener("touchstart", onStart);
+      document.removeEventListener("touchmove", onMove);
+      document.removeEventListener("touchend", onEnd);
+      document.removeEventListener("touchcancel", onEnd);
+    };
+  }, [hub, base, router]);
+}
+
 function Shell({
   session,
   queued,
@@ -194,13 +284,16 @@ function Shell({
   const base = normalizePath(path);
   const hub = !back && (base === "/athletes" || base === "/queue" || base === "/privacy");
   const athletesOn = path.startsWith("/athletes") || path.startsWith("/assess") || path.startsWith("/report");
-  const homeLabel = session.role === "coach" ? t("Athletes") : t("Profile");
+  const coach = isCoach(session);
+  const homeLabel = coach ? t("Athletes") : t("Profile");
+  const queueLabel = coach ? t("Queue") : t("My activity");
   const pageKey = `${base}?${search.toString()}`;
   const pageRef = useRef<HTMLDivElement>(null);
   const prevPathRef = useRef(pageKey);
   const [enterClass, setEnterClass] = useState("nav-enter nav-fade");
 
   useEdgeSwipeBack(back, pageRef);
+  useHubSwipe(hub, base);
 
   useEffect(() => {
     const direction: NavDirection = consumeNavDirection(pageKey, prevPathRef.current);
@@ -227,16 +320,16 @@ function Shell({
               onClick={() => markNavDirection("fade")}
             >
               <IconQueue />
-              {t("Queue")}
+              {queueLabel}
               {queued > 0 ? <span className="tab-count">{queued}</span> : null}
             </Link>
             <Link
               href="/privacy"
-              className={path.startsWith("/privacy") ? "tab is-on" : "tab"}
+              className={path.startsWith("/privacy") || path.startsWith("/about") ? "tab is-on" : "tab"}
               onClick={() => markNavDirection("fade")}
             >
               <IconShield />
-              {t("Privacy")}
+              {t("Settings")}
             </Link>
           </nav>
         )
@@ -256,13 +349,13 @@ function Shell({
           ) : (
             <Link href="/athletes" className="brand" onClick={() => markNavDirection("fade")}>
               <Logo size={22} />
-              AthleteVision
+              {t("AthleteVision")}
             </Link>
           )}
           <div className="appbar-end">
             <ThemeSwitch />
             <LanguageSwitch />
-            <span className="appbar-meta">{session.role === "coach" ? t("Coach") : t("Athlete")}</span>
+            <span className="appbar-meta">{coach ? t("Coach") : t("Athlete")}</span>
           </div>
         </header>
       )}
@@ -310,20 +403,34 @@ export function ThemeSwitch() {
   );
 }
 
-/** One tap between English and Hindi; the button names the language it switches to. */
+/** Language picker as a dropdown (English / Hindi / Tamil). */
 export function LanguageSwitch() {
   const { lang, setLang, t } = useI18n();
-  const next = lang === "hi" ? "en" : "hi";
+  const toast = useToast();
   return (
-    <button
-      type="button"
-      className="lang-btn"
-      onClick={() => setLang(next)}
-      aria-label={`${t("Language")}: ${next === "hi" ? "हिन्दी" : "English"}`}
-      lang={next}
-    >
-      {next === "hi" ? "हिन्दी" : "English"}
-    </button>
+    <label className="lang-select-wrap">
+      <span className="sr-only">{t("Language")}</span>
+      <select
+        className="lang-select"
+        value={lang}
+        aria-label={t("Language")}
+        onChange={(event) => {
+          const next = event.target.value as Lang;
+          if (next === lang) return;
+          setLang(next);
+          // Translate in the *new* language — `t` still reflects the previous one here.
+          toast.show(translate(next, "Language set to {name}.", { name: langNativeName(next) }), {
+            successHaptic: true,
+          });
+        }}
+      >
+        {LANG_ORDER.map((code) => (
+          <option key={code} value={code} lang={code}>
+            {langNativeName(code)}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -344,8 +451,9 @@ function ScreenBody({ children }: { children: React.ReactNode }) {
   }, [db, router]);
 
   if (!db?.session) return <Loading />;
+  const assessments = scopedAssessments(db);
   return (
-    <Shell session={db.session} queued={db.assessments.length} assessments={db.assessments}>
+    <Shell session={db.session} queued={assessments.length} assessments={db.assessments}>
       {children}
     </Shell>
   );

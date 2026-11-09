@@ -20,7 +20,7 @@ and there is no server. Routes take query parameters so the export stays static:
 | `lib/vision/` | MediaPipe loader, frame clock, person tracking and smoothing, geometry, motion sensing, audio cues, tilt sensor |
 | `lib/tests/` | One analyzer per camera test, capture plans, calibration, shared ground and wall scales |
 | `lib/` | Protocols (`domain.ts`), records (`actions.ts`, `select.ts`), storage (`store.tsx`, `db-store.ts`, `media.ts`), BMI, report-card standing (`norms.ts`), i18n, native bridge |
-| `scripts/` | `check.ts` (domain), `check-analyzers.ts` with `sim/` (analyzers on synthetic sequences), `check-i18n.ts` (Hindi coverage), `sync-mediapipe.mjs` (copies the WASM runtime into `public/mediapipe`) |
+| `scripts/` | `check.ts` (domain), `check-analyzers.ts` with `sim/` (analyzers on synthetic sequences), `check-i18n.ts` (Tamil coverage), `sync-mediapipe.mjs` (copies the WASM runtime into `public/mediapipe`) |
 | `android/`, `ios/` | Capacitor shells with the app's `Station` plugin |
 
 ## Vision pipeline
@@ -70,7 +70,7 @@ and there is no server. Routes take query parameters so the export stays static:
 - **Start.** Timed tests start on a 3-2-1-GO countdown. The beeps are scheduled on the WebAudio
   clock and converted to the frame clock, which pins GO to within a few milliseconds. Other
   tests wait for the athlete to move.
-- **Saved clip.** `MediaRecorder` records the attempt at about 2.5 Mbit/s, choosing MP4/H.264
+- **Saved clip.** `MediaRecorder` records the attempt at about 6 Mbit/s, choosing MP4/H.264
   first and WebM where MP4 is not supported. It includes sound for the coach's spoken
   announcement of the athlete's name, the test and the date.
 - **Key frame.** The decisive frame is kept as an annotated still.
@@ -124,12 +124,12 @@ and there is no server. Routes take query parameters so the export stays static:
 - **Print and PDF.** The card and reports print through the native `Station.print`. Android uses
   `WebView.createPrintDocumentAdapter` with `PrintManager` at A4, and iOS uses
   `UIPrintInteractionController`. The output is a vector PDF laid out by the print CSS, with
-  Hindi shaped by the WebView. In a browser, the app calls `window.print()`. The print CSS
+  Tamil shaped by the WebView. In a browser, the app calls `window.print()`. The print CSS
   switches to a light palette whatever the screen theme.
 
 ## Languages and display
 
-- **Translation.** English text is the key. `lib/i18n/hi.ts` holds about 750 Hindi strings, and
+- **Translation.** English text is the key. `lib/i18n/ta.ts` holds about 750 Tamil strings, and
   `translate()` looks a string up in three ways:
   - a direct match;
   - a template match for run-time strings such as "Landed 4.94 m", where captured values are
@@ -137,8 +137,8 @@ and there is no server. Routes take query parameters so the export stays static:
   - otherwise, sentence by sentence.
 - **Parameters.** Calls with parameters (`t("{n} yrs", { n })`) must have a whole-key entry.
 - **Coverage check.** `scripts/check-i18n.ts` walks the source with the TypeScript compiler and
-  fails the build check if any UI string lacks Hindi.
-- **Font and dates.** Poppins loads its Devanagari subset, and dates use `hi-IN` or `en-IN`.
+  fails the build check if any UI string lacks Tamil.
+- **Font and dates.** Poppins loads its Tamil script subset, and dates use `hi-IN` or `en-IN`.
 - **Sunlight mode.** It sets `data-theme="sun"` (black on white, dark green accent, no glow or
   translucency). The setting is kept in `localStorage` and applied before the first paint.
 
@@ -190,7 +190,7 @@ and there is no server. Routes take query parameters so the export stays static:
    consent, storage shape, report-card standing and bands, device classes, and translations.
 2. **Analyzer checks.** 34 synthetic scenarios across all camera tests, with tolerances listed in
    `TEST_BATTERY_STATUS.md`.
-3. **Hindi coverage.**
+3. **Tamil coverage.**
 
 `npm run build:web` type-checks and exports the app. Field accuracy is not covered by these
 checks. It needs consented recordings measured by hand in parallel.

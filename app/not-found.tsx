@@ -9,7 +9,7 @@ export default function NotFound() {
     <div className="stage">
       <div className="device">
         <main className="screen">
-          <p className="kicker">AthleteVision</p>
+          <p className="kicker">{t("AthleteVision")}</p>
           <h1>{t("This page is not in the app.")}</h1>
           <div className="actions" style={{ marginTop: 28 }}>
             <Link className="btn btn-primary btn-block" href="/">

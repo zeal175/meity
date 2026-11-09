@@ -71,7 +71,7 @@ export function Press() {
       event.preventDefault();
       link.classList.add("is-pressed", "is-row-flash");
       markNavDirection("push");
-      const delay = prefersReducedMotion() ? 0 : 55;
+      const delay = prefersReducedMotion() ? 0 : 18;
       window.setTimeout(() => {
         link.classList.remove("is-pressed", "is-row-flash");
         router.push(href);

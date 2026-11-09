@@ -5,9 +5,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { CaptureScreen, type CaptureResult } from "@/components/capture/CaptureScreen";
 import { SetupDiagram } from "@/components/capture/Diagrams";
+import { EnduranceTimer, type TimerResult } from "@/components/capture/EnduranceTimer";
 import { LocalVideoButton } from "@/components/LocalVideo";
 import { Recorder } from "@/components/Recorder";
-import { Screen, Spinner } from "@/components/Screen";
+import { BrandKicker, Screen, Spinner } from "@/components/Screen";
 import { useToast } from "@/components/Toast";
 import { saveAttempt } from "@/lib/actions";
 import {
@@ -27,11 +28,14 @@ import {
 import { dataUrlToBlob, putClip, STILL_PREFIX } from "@/lib/media";
 import { draftFromLive, recordMode, recordWindowMs } from "@/lib/measure";
 import { localVideoRef, putLocalVideo } from "@/lib/mediaStore";
+import { canAccessAthlete } from "@/lib/role";
 import { attemptsFor, canCapture, consentFor, resumableAssessment } from "@/lib/select";
 import { useStore } from "@/lib/store";
 import { emptyCalibration, type Calibration } from "@/lib/tests/calibration";
 import { capturePlan } from "@/lib/tests/plans";
+import { SITUP_FIX } from "@/lib/tests/situps";
 import type { Draft, MediaKind, Protocol } from "@/lib/types";
+import { useT } from "@/lib/i18n";
 
 const CHECKS = [
   ["athlete", "Athlete is in frame"],
@@ -73,7 +77,7 @@ function catalogHref(athleteId: string) {
 
 export default function AssessmentPage() {
   return (
-    <Suspense fallback={<Screen><p className="kicker">AthleteVision</p></Screen>}>
+    <Suspense fallback={<Screen><BrandKicker /></Screen>}>
       <AssessmentBody />
     </Suspense>
   );
@@ -85,16 +89,27 @@ function AssessmentBody() {
   const testCode = search.get("testCode") ?? "";
   const protocol = getProtocol(testCode);
   const { db } = useStore();
+  const router = useRouter();
+  const t = useT();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
+  const allowed = db && athleteId ? canAccessAthlete(db, athleteId) : false;
 
   useEffect(() => {
-    document.title = protocol ? `${protocol.name} · AthleteVision` : "Assessment · AthleteVision";
-  }, [protocol]);
+    document.title = protocol
+      ? `${t(protocol.name)} · ${t("AthleteVision")}`
+      : `${t("Assessment")} · ${t("AthleteVision")}`;
+  }, [protocol, t]);
+
+  useEffect(() => {
+    if (db && athleteId && !allowed) router.replace("/athletes");
+  }, [allowed, athleteId, db, router]);
 
   return (
     <Screen>
       {!protocol || !athlete ? (
         <p>This assessment could not be opened.</p>
+      ) : !allowed ? (
+        <p>You can only record your own tests in athlete mode.</p>
       ) : (
         <Session athleteId={athlete.id} protocol={protocol} />
       )}
@@ -103,12 +118,14 @@ function AssessmentBody() {
 }
 
 function Session({ athleteId, protocol }: { athleteId: string; protocol: Protocol }) {
+  const t = useT();
   const router = useRouter();
   const toast = useToast();
   const { db, commit } = useStore();
   const athlete = db?.athletes.find((item) => item.id === athleteId);
   const plan = useMemo(() => capturePlan(protocol.code), [protocol.code]);
   const usePlanCapture = protocol.code === "height" && plan != null;
+  const useEndurance = protocol.code === "endurance";
   const [step, setStep] = useState<Step>("brief");
   const [checks, setChecks] = useState<Record<CheckId, boolean>>({
     athlete: false,
@@ -126,6 +143,8 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const [pendingStill, setPendingStill] = useState<string | null>(null);
   const [calibration, setCalibration] = useState<Calibration | null>(null);
   const [saving, setSaving] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
   const booted = useRef(false);
 
   useEffect(() => {
@@ -160,11 +179,13 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
   const mode = recordMode(protocol.code);
   const filmed = mode !== "none";
   const stepNames = usePlanCapture
-    ? ["Protocol", "Record", "Result"]
-    : filmed
-      ? ["Protocol", "Frame", "Record", "Result"]
-      : ["Protocol", "Result"];
-  const stepIndex = usePlanCapture
+    ? ["Instructions", "Record", "Result"]
+    : useEndurance
+      ? ["Instructions", "Timer", "Result"]
+      : filmed
+        ? ["Instructions", "Frame", "Record", "Result"]
+        : ["Instructions", "Result"];
+  const stepIndex = usePlanCapture || useEndurance
     ? step === "brief"
       ? 0
       : step === "capture"
@@ -208,8 +229,33 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
     setStep("review");
   }
 
-  function openPlanCamera() {
+  function onEnduranceTimed(result: TimerResult) {
+    setPendingStill(null);
+    setPendingVideo(null);
+    setDraft({
+      value: result.value,
+      confidence: result.source === "timer" ? 95 : 70,
+      validity: result.validity,
+      method: "timer",
+      invalidReason: result.invalidReason,
+      feedback: result.feedback,
+      modelVersion: result.modelVersion,
+      durationMs: result.durationMs,
+      details: {
+        source: result.source,
+        quality: null,
+        events: result.events,
+        metrics: result.metrics,
+      },
+    });
+    setManualValue("");
     setError("");
+    setStep("review");
+  }
+
+  function openPlanCamera(withFile: File | null = null) {
+    setError("");
+    setFile(withFile);
     setStep("capture");
   }
 
@@ -219,6 +265,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
 
   function onPlanCaptured(result: CaptureResult) {
     const o = result.outcome;
+    setFile(null);
     setCalibration(result.calibration);
     storeCalibration(protocol.code, result.calibration);
     setPendingVideo(result.clip);
@@ -326,7 +373,7 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           ? "Attempt and media saved on this phone. Nothing was uploaded."
           : "Attempt saved on this device.";
         setNotice(saved);
-        toast.show(saved);
+        toast.show(saved, { successHaptic: true });
       }
     } catch (saveError) {
       setError(
@@ -360,10 +407,10 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         ) : null}
       </div>
 
-      <div className="steps" aria-label="Assessment steps">
+      <div className="steps" aria-label={t("Assessment steps")}>
         {stepNames.map((name, index) => (
           <span key={name} className={index === stepIndex ? "is-on" : undefined}>
-            {name}
+            {t(name)}
           </span>
         ))}
       </div>
@@ -380,13 +427,23 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           plan={plan}
           full={full}
           filmed={filmed}
+          timed={useEndurance}
           planCapture={usePlanCapture}
           onNext={() => {
             setError("");
-            if (usePlanCapture) openPlanCamera();
+            if (usePlanCapture) openPlanCamera(null);
+            else if (useEndurance) setStep("capture");
             else if (filmed) setStep("checks");
             else beginManual();
           }}
+          onFile={
+            plan && !full
+              ? () => {
+                  setError("");
+                  fileInput.current?.click();
+                }
+              : undefined
+          }
           onManual={allowsManualEntry(protocol.code) ? () => beginManual() : undefined}
           onSeparate={
             assessmentId
@@ -399,6 +456,23 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           }
         />
       ) : null}
+
+      <input
+        ref={fileInput}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        hidden
+        onChange={(event) => {
+          const picked = event.target.files?.[0] ?? null;
+          event.target.value = "";
+          if (!picked) return;
+          if (picked.size > 1024 * 1024 * 1024) {
+            setError("This video is larger than 1 GB. Trim it to the attempt and try again.");
+            return;
+          }
+          openPlanCamera(picked);
+        }}
+      />
 
       {step === "checks" ? (
         <section>
@@ -438,20 +512,35 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
         </section>
       ) : null}
 
-      {step === "capture" && usePlanCapture && plan ? (
+      {step === "capture" && plan && (usePlanCapture || file) ? (
         <CaptureScreen
           plan={plan}
           title={protocol.name}
           context={context}
-          recordClip
+          file={file}
+          recordClip={!file}
           announcement={`${athlete.name}, ${athlete.externalId}. ${protocol.name}, attempt ${attempts.length + 1}.`}
           initialCalibration={calibration}
-          onClose={leaveToCatalog}
+          onClose={() => {
+            const fromFile = Boolean(file);
+            setFile(null);
+            if (fromFile || !usePlanCapture) setStep("brief");
+            else leaveToCatalog();
+          }}
           onResult={onPlanCaptured}
         />
       ) : null}
 
-      {step === "capture" && !usePlanCapture && mode !== "none" ? (
+      {step === "capture" && useEndurance && !file ? (
+        <EnduranceTimer
+          title={protocol.name}
+          distanceM={variant.distanceM ?? 800}
+          onClose={() => setStep("brief")}
+          onResult={onEnduranceTimed}
+        />
+      ) : null}
+
+      {step === "capture" && !usePlanCapture && !useEndurance && !file && mode !== "none" ? (
         <Recorder
           mode={mode}
           title={protocol.name}
@@ -497,11 +586,15 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
           manualValue={manualValue}
           onManual={setManualValue}
           onRetake={() => {
+            const fromFile = draft.details?.source === "file";
             setDraft(null);
             setPendingVideo(null);
             setPendingStill(null);
+            setFile(null);
             setError("");
-            if (usePlanCapture) openPlanCamera();
+            if (fromFile) setStep("brief");
+            else if (usePlanCapture) openPlanCamera(null);
+            else if (useEndurance) setStep("capture");
             else if (filmed) setStep("capture");
             else setStep("brief");
           }}
@@ -555,8 +648,10 @@ function Brief({
   plan,
   full,
   filmed,
+  timed,
   planCapture,
   onNext,
+  onFile,
   onManual,
   onSeparate,
 }: {
@@ -564,8 +659,10 @@ function Brief({
   plan: ReturnType<typeof capturePlan>;
   full: boolean;
   filmed: boolean;
+  timed?: boolean;
   planCapture: boolean;
   onNext: () => void;
+  onFile?: () => void;
   onManual?: () => void;
   onSeparate?: () => void;
 }) {
@@ -581,7 +678,7 @@ function Brief({
         <p className="section-label">Objective</p>
         <p>{protocol.objective}</p>
         <div className="block">
-          <p className="section-label">Procedure</p>
+          <p className="section-label">Instructions</p>
           <ol className="quiet-list">
             {(plan?.setup?.length ? plan.setup : protocol.procedure).map((item) => (
               <li key={item}>{item}</li>
@@ -594,11 +691,18 @@ function Brief({
               ? "Session complete"
               : planCapture
                 ? "Open camera"
-                : filmed
-                  ? "Check the frame"
-                  : "Enter result"}
+                : timed
+                  ? "Open timer"
+                  : filmed
+                    ? "Check the frame"
+                    : "Enter result"}
           </button>
-          {onManual && !full && planCapture ? (
+          {onFile && !full ? (
+            <button className="btn btn-ghost" type="button" onClick={onFile}>
+              Analyse a video
+            </button>
+          ) : null}
+          {onManual && !full && (planCapture || timed) ? (
             <button className="btn btn-ghost" type="button" onClick={onManual}>
               Enter manually
             </button>
@@ -667,11 +771,14 @@ function Review({
   saving: boolean;
   error: string;
 }) {
+  const t = useT();
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState(protocol.invalid[0] ?? "Invalid attempt");
   const recapture = draft.validity === "recapture";
   const manual = draft.method === "manual";
   const low = draft.confidence != null && draft.confidence < CONFIDENCE_THRESHOLD;
+  const events = draft.details?.events ?? [];
+  const missed = protocol.code === "sit-ups" ? notCounted(events) : null;
 
   function commitDraft() {
     if (rejecting) {
@@ -706,6 +813,25 @@ function Review({
           {draft.confidence != null ? ` · quality ${draft.confidence}` : ""}
         </p>
       )}
+      {draft.details?.source === "file" ? (
+        <p style={{ marginTop: 8 }}>
+          <span className="pill">{t("From a video")}</span>
+        </p>
+      ) : null}
+      {missed ? (
+        <div className="miss-summary">
+          <p className="miss-title">{t("{n} not counted", { n: missed.total })}</p>
+          <ul>
+            {missed.reasons.map(([label, n]) => (
+              <li key={label}>
+                <span>{t(label)}</span>
+                <span className="miss-n">×{n}</span>
+              </li>
+            ))}
+          </ul>
+          {missed.fix ? <p className="miss-fix">{t(missed.fix)}</p> : null}
+        </div>
+      ) : null}
       {stillImage ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={stillImage} alt="Captured frame" style={{ marginTop: 16, width: "100%", maxWidth: 420, borderRadius: 12 }} />
@@ -764,6 +890,16 @@ function Review({
       </div>
     </section>
   );
+}
+
+/** Sit-ups the camera saw but did not count, grouped by reason, most common first. */
+function notCounted(events: NonNullable<Draft["details"]>["events"]) {
+  const tally = new Map<string, number>();
+  for (const event of events ?? []) if (!event.ok) tally.set(event.label, (tally.get(event.label) ?? 0) + 1);
+  if (!tally.size) return null;
+  const reasons = [...tally.entries()].sort((a, b) => b[1] - a[1]);
+  const total = reasons.reduce((sum, [, n]) => sum + n, 0);
+  return { total, reasons, fix: SITUP_FIX[reasons[0][0]] ?? null };
 }
 
 function AttemptTable({

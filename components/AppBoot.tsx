@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useT } from "@/lib/i18n";
 import { BootLogo } from "./Icons";
 
 /**
@@ -13,6 +14,7 @@ let bootedThisDocument = false;
  * LinkedIn-style open: logo dead-center, wordmark bottom-center, soft exit.
  */
 export function AppBoot({ children }: { children: React.ReactNode }) {
+  const t = useT();
   const [phase, setPhase] = useState<"boot" | "out" | "done">(() =>
     bootedThisDocument ? "done" : "boot",
   );
@@ -49,7 +51,7 @@ export function AppBoot({ children }: { children: React.ReactNode }) {
           <div className="app-boot-logo">
             <BootLogo size={88} />
           </div>
-          <p className="app-boot-name">AthleteVision</p>
+          <p className="app-boot-name">{t("AthleteVision")}</p>
         </div>
       ) : null}
     </>

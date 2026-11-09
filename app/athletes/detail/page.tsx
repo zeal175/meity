@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
-import { Screen } from "@/components/Screen";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { AthleteProfileForm } from "@/components/AthleteProfileForm";
+import { BrandKicker, Screen } from "@/components/Screen";
+import { useToast } from "@/components/Toast";
 import { grantConsent, revokeConsent, updateAthlete } from "@/lib/actions";
 import {
   ageGroup,
@@ -19,9 +21,33 @@ import {
 } from "@/lib/domain";
 import { localeOf, useI18n, useT } from "@/lib/i18n";
 import { BATTERY, nextTest, resultIndex, type TestResult } from "@/lib/norms";
+import { canAccessAthlete, isAthleteRole } from "@/lib/role";
 import { attemptsFor, canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
-import type { ConsentScopes, Sex, TestCode } from "@/lib/types";
+import type { ConsentScopes, TestCode } from "@/lib/types";
+
+function scrollHost(): HTMLElement | null {
+  const main = document.querySelector(".screen, .screen-hub");
+  return main instanceof HTMLElement ? main : null;
+}
+
+function scrollScreenTop() {
+  const host = scrollHost();
+  if (host) host.scrollTo({ top: 0, behavior: "smooth" });
+  else window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/** Smooth scroll inside the app screen scroller (not the window). */
+function scrollToSection(node: HTMLElement | null, pad = 16) {
+  if (!node) return;
+  const host = scrollHost();
+  if (!host) {
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const top = node.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - pad;
+  host.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+}
 
 function sessionHref(athleteId: string, code: TestCode): string {
   return `/assess/session?athleteId=${encodeURIComponent(athleteId)}&testCode=${encodeURIComponent(code)}`;
@@ -29,7 +55,7 @@ function sessionHref(athleteId: string, code: TestCode): string {
 
 export default function AthleteDetailPage() {
   return (
-    <Suspense fallback={<Screen><p className="kicker">AthleteVision</p></Screen>}>
+    <Suspense fallback={<Screen><BrandKicker /></Screen>}>
       <AthleteDetailBody />
     </Suspense>
   );
@@ -40,15 +66,30 @@ function AthleteDetailBody() {
   const id = search.get("id") ?? "";
   const { db } = useStore();
   const t = useT();
+  const router = useRouter();
   const athlete = db?.athletes.find((item) => item.id === id);
+  const allowed = db && id ? canAccessAthlete(db, id) : false;
 
   useEffect(() => {
-    document.title = athlete ? `${athlete.name} · AthleteVision` : `${t("Athlete")} · AthleteVision`;
+    document.title = athlete
+      ? `${athlete.name} · ${t("AthleteVision")}`
+      : `${t("Athlete")} · ${t("AthleteVision")}`;
   }, [athlete, t]);
+
+  useEffect(() => {
+    if (!db || !id || allowed) return;
+    if (isAthleteRole(db.session)) router.replace("/athletes");
+  }, [allowed, db, id, router]);
 
   return (
     <Screen>
-      {db && athlete ? <Detail /> : db ? <p>{t("This athlete is not on this device.")}</p> : null}
+      {db && athlete && allowed ? (
+        <Detail />
+      ) : db && !allowed ? (
+        <p>{t("You can only open your own profile in athlete mode.")}</p>
+      ) : db ? (
+        <p>{t("This athlete is not on this device.")}</p>
+      ) : null}
     </Screen>
   );
 }
@@ -56,12 +97,28 @@ function AthleteDetailBody() {
 function Detail() {
   const search = useSearchParams();
   const id = search.get("id") ?? "";
+  const openEdit = search.get("edit") === "1";
   const { db, commit } = useStore();
   const athlete = db?.athletes.find((item) => item.id === id);
-  const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState(openEdit);
   const { t, lang } = useI18n();
+  const toast = useToast();
+  const consentRef = useRef<HTMLElement | null>(null);
+  const editRef = useRef<HTMLElement | null>(null);
   const index = useMemo(() => (db ? resultIndex(db) : null), [db]);
+
+  function openProfileEditor() {
+    setEditing(true);
+    setError("");
+    window.setTimeout(() => scrollToSection(editRef.current), 60);
+  }
+
+  useEffect(() => {
+    if (!openEdit) return;
+    setEditing(true);
+    window.setTimeout(() => scrollToSection(editRef.current), 90);
+  }, [openEdit, id]);
 
   if (!db || !athlete || !db.session || !index) return null;
 
@@ -89,7 +146,11 @@ function Detail() {
         </div>
         <div className="actions">
           {!allowed ? (
-            <button className="btn btn-primary" type="button" disabled>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => scrollToSection(consentRef.current)}
+            >
               {t("Consent required")}
             </button>
           ) : next && nextProtocol ? (
@@ -103,8 +164,18 @@ function Detail() {
           >
             {t("Report card")}
           </Link>
-          <button className="btn btn-ghost" type="button" onClick={() => setEditing((value) => !value)}>
-            {editing ? t("Close edit") : t("Edit profile")}
+          <button
+            className="btn btn-ghost"
+            type="button"
+            onClick={() => {
+              if (editing) {
+                scrollToSection(editRef.current);
+                return;
+              }
+              openProfileEditor();
+            }}
+          >
+            {editing ? t("Editing below") : t("Edit profile")}
           </button>
         </div>
       </div>
@@ -154,64 +225,83 @@ function Detail() {
 
       <div className="grid-2">
         <section>
-          {editing ? (
-            <ProfileForm
-              initial={{
-                name: athlete.name,
-                dob: athlete.dob,
-                sex: athlete.sex,
-                organisation: athlete.organisation,
-                guardianName: athlete.guardianName,
-                motherHeightCm: athlete.motherHeightCm,
-                fatherHeightCm: athlete.fatherHeightCm,
-                motherHeightSource: athlete.motherHeightSource,
-                fatherHeightSource: athlete.fatherHeightSource,
-              }}
-              onSave={(fields) => {
-                if (!fields.name.trim() || !fields.dob || !fields.organisation.trim()) {
-                  setError(t("Name, date of birth, and organisation are required."));
-                  return;
-                }
-                setError("");
-                commit((current) =>
-                  updateAthlete(current, {
-                    id: athlete.id,
-                    ...fields,
-                    actor: current.session?.name || "Coach",
-                  }),
-                );
-                setEditing(false);
-              }}
-            />
-          ) : (
-            <div className="facts">
-              <p>
-                <span>{t("Date of birth")}</span>
-                {formatDob(athlete.dob, localeOf(lang))}
-              </p>
-              <p>
-                <span>{t("Guardian")}</span>
-                {athlete.guardianName || t("Not recorded")}
-              </p>
-              <p>
-                <span>{t("Age status")}</span>
-                {minor ? t("Under 18, guardian consent required") : t("18 or over")}
-              </p>
-              <p>
-                <span>{t("Mother height")}</span>
-                {athlete.motherHeightCm == null
-                  ? t("Not recorded")
-                  : `${athlete.motherHeightCm} ${t("cm")} · ${athlete.motherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
-              </p>
-              <p>
-                <span>{t("Father height")}</span>
-                {athlete.fatherHeightCm == null
-                  ? t("Not recorded")
-                  : `${athlete.fatherHeightCm} ${t("cm")} · ${athlete.fatherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
-              </p>
-            </div>
-          )}
+          <div className="facts">
+            <p>
+              <span>{t("Date of birth")}</span>
+              {formatDob(athlete.dob, localeOf(lang))}
+            </p>
+            <p>
+              <span>{t("Guardian")}</span>
+              {minor
+                ? athlete.guardianName || t("Not recorded")
+                : t("Not required for adults (18 or over)")}
+            </p>
+            <p>
+              <span>{t("Age status")}</span>
+              {minor ? t("Under 18, guardian consent required") : t("18 or over")}
+            </p>
+            <p>
+              <span>{t("Mother height")}</span>
+              {athlete.motherHeightCm == null
+                ? t("Not recorded")
+                : `${athlete.motherHeightCm} ${t("cm")} · ${athlete.motherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
+            </p>
+            <p>
+              <span>{t("Father height")}</span>
+              {athlete.fatherHeightCm == null
+                ? t("Not recorded")
+                : `${athlete.fatherHeightCm} ${t("cm")} · ${athlete.fatherHeightSource === "measured" ? t("Measured") : t("Self-reported")}`}
+            </p>
+          </div>
           {error ? <p className="error">{error}</p> : null}
+
+          <section id="edit-profile" ref={editRef} className={editing ? "profile-panel" : undefined}>
+            {editing ? (
+              <>
+                <h2>{t("Edit profile")}</h2>
+                <p className="note">{t("Update the fields below, then save.")}</p>
+                <AthleteProfileForm
+                  key={`${athlete.id}-${athlete.updatedAt ?? athlete.name}`}
+                  initial={{
+                    name: athlete.name,
+                    dob: athlete.dob,
+                    sex: athlete.sex,
+                    organisation: athlete.organisation,
+                    guardianName: athlete.guardianName,
+                    motherHeightCm: athlete.motherHeightCm,
+                    fatherHeightCm: athlete.fatherHeightCm,
+                    motherHeightSource: athlete.motherHeightSource,
+                    fatherHeightSource: athlete.fatherHeightSource,
+                  }}
+                  onCancel={() => {
+                    setEditing(false);
+                    setError("");
+                  }}
+                  onSave={(fields) => {
+                    if (!fields.name.trim() || !fields.dob || !fields.organisation.trim()) {
+                      setError(t("Name, date of birth, and organisation are required."));
+                      return;
+                    }
+                    if (isMinor(fields.dob) && !fields.guardianName.trim()) {
+                      setError(t("Guardian name is required for athletes under 18."));
+                      return;
+                    }
+                    setError("");
+                    commit((current) =>
+                      updateAthlete(current, {
+                        id: athlete.id,
+                        ...fields,
+                        actor: current.session?.name || "Coach",
+                      }),
+                    );
+                    setEditing(false);
+                    toast.show(t("Profile saved."), { successHaptic: true });
+                    window.setTimeout(() => scrollScreenTop(), 50);
+                  }}
+                />
+              </>
+            ) : null}
+          </section>
 
           <div className="block">
             <h2>{t("History")}</h2>
@@ -253,6 +343,7 @@ function Detail() {
         </section>
 
         <ConsentPanel
+          panelRef={consentRef}
           minor={minor}
           guardianName={athlete.guardianName}
           athleteName={athlete.name}
@@ -263,6 +354,7 @@ function Detail() {
           onGrant={(grantedBy, scopes) => {
             if (minor && !athlete.guardianName.trim()) {
               setError(t("Add a guardian name on the profile before consent."));
+              toast.show(t("Add a guardian name on the profile before consent."));
               return;
             }
             setError("");
@@ -275,144 +367,22 @@ function Detail() {
                 actor: current.session?.name || "Coach",
               }),
             );
+            toast.show(t("Consent granted. You can start a test."), { successHaptic: true });
+            window.setTimeout(() => scrollScreenTop(), 50);
           }}
-          onRevoke={() =>
-            commit((current) => revokeConsent(current, athlete.id, current.session?.name || "Coach"))
-          }
+          onRevoke={() => {
+            commit((current) => revokeConsent(current, athlete.id, current.session?.name || "Coach"));
+            toast.show(t("Consent revoked. Grant it again to test."), { successHaptic: false });
+            window.setTimeout(() => scrollToSection(consentRef.current), 60);
+          }}
         />
       </div>
     </>
   );
 }
 
-function ProfileForm({
-  initial,
-  onSave,
-}: {
-  initial: {
-    name: string;
-    dob: string;
-    sex: Sex;
-    organisation: string;
-    guardianName: string;
-    motherHeightCm: number | null;
-    fatherHeightCm: number | null;
-    motherHeightSource: import("@/lib/types").HeightSource | null;
-    fatherHeightSource: import("@/lib/types").HeightSource | null;
-  };
-  onSave: (fields: {
-    name: string;
-    dob: string;
-    sex: Sex;
-    organisation: string;
-    guardianName: string;
-    motherHeightCm: number | null;
-    fatherHeightCm: number | null;
-    motherHeightSource: import("@/lib/types").HeightSource | null;
-    fatherHeightSource: import("@/lib/types").HeightSource | null;
-  }) => void;
-}) {
-  const t = useT();
-  const [name, setName] = useState(initial.name);
-  const [dob, setDob] = useState(initial.dob);
-  const [sex, setSex] = useState<Sex>(initial.sex);
-  const [organisation, setOrganisation] = useState(initial.organisation);
-  const [guardianName, setGuardianName] = useState(initial.guardianName);
-  const [motherHeight, setMotherHeight] = useState(initial.motherHeightCm?.toString() ?? "");
-  const [fatherHeight, setFatherHeight] = useState(initial.fatherHeightCm?.toString() ?? "");
-  const [motherSource, setMotherSource] = useState<"measured" | "reported">(
-    initial.motherHeightSource ?? "reported",
-  );
-  const [fatherSource, setFatherSource] = useState<"measured" | "reported">(
-    initial.fatherHeightSource ?? "reported",
-  );
-
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        const motherHeightCm = motherHeight.trim() ? Math.round(Number(motherHeight)) : null;
-        const fatherHeightCm = fatherHeight.trim() ? Math.round(Number(fatherHeight)) : null;
-        onSave({
-          name,
-          dob,
-          sex,
-          organisation,
-          guardianName,
-          motherHeightCm: Number.isFinite(motherHeightCm) ? motherHeightCm : null,
-          fatherHeightCm: Number.isFinite(fatherHeightCm) ? fatherHeightCm : null,
-          motherHeightSource: motherHeightCm == null ? null : motherSource,
-          fatherHeightSource: fatherHeightCm == null ? null : fatherSource,
-        });
-      }}
-    >
-      <label className="field">
-        <span className="field-label">{t("Full name")}</span>
-        <input className="input" value={name} onChange={(event) => setName(event.target.value)} />
-      </label>
-      <label className="field">
-        <span className="field-label">{t("Date of birth")}</span>
-        <input className="input" type="date" value={dob} onChange={(event) => setDob(event.target.value)} />
-      </label>
-      <div className="field">
-        <span className="field-label">{t("Sex")}</span>
-        <div className="segment">
-          <button type="button" className={sex === "female" ? "is-on" : ""} onClick={() => setSex("female")}>
-            {t("Female")}
-          </button>
-          <button type="button" className={sex === "male" ? "is-on" : ""} onClick={() => setSex("male")}>
-            {t("Male")}
-          </button>
-        </div>
-      </div>
-      <label className="field">
-        <span className="field-label">{t("School or academy")}</span>
-        <input className="input" value={organisation} onChange={(event) => setOrganisation(event.target.value)} />
-      </label>
-      <label className="field">
-        <span className="field-label">{t("Guardian name")}</span>
-        <input className="input" value={guardianName} onChange={(event) => setGuardianName(event.target.value)} />
-      </label>
-      <label className="field">
-        <span className="field-label">{t("Mother height (cm)")}</span>
-        <input className="input" inputMode="numeric" value={motherHeight} onChange={(event) => setMotherHeight(event.target.value)} />
-      </label>
-      <div className="field">
-        <span className="field-label">{t("Mother source")}</span>
-        <div className="segment">
-          <button type="button" className={motherSource === "measured" ? "is-on" : ""} onClick={() => setMotherSource("measured")}>
-            {t("Measured")}
-          </button>
-          <button type="button" className={motherSource === "reported" ? "is-on" : ""} onClick={() => setMotherSource("reported")}>
-            {t("Self-reported")}
-          </button>
-        </div>
-      </div>
-      <label className="field">
-        <span className="field-label">{t("Father height (cm)")}</span>
-        <input className="input" inputMode="numeric" value={fatherHeight} onChange={(event) => setFatherHeight(event.target.value)} />
-      </label>
-      <div className="field">
-        <span className="field-label">{t("Father source")}</span>
-        <div className="segment">
-          <button type="button" className={fatherSource === "measured" ? "is-on" : ""} onClick={() => setFatherSource("measured")}>
-            {t("Measured")}
-          </button>
-          <button type="button" className={fatherSource === "reported" ? "is-on" : ""} onClick={() => setFatherSource("reported")}>
-            {t("Self-reported")}
-          </button>
-        </div>
-      </div>
-      <div className="actions" style={{ marginTop: 20 }}>
-        <button className="btn btn-primary" type="submit">
-          {t("Save profile")}
-        </button>
-      </div>
-    </form>
-  );
-}
-
 function ConsentPanel({
+  panelRef,
   minor,
   guardianName,
   athleteName,
@@ -423,6 +393,7 @@ function ConsentPanel({
   onGrant,
   onRevoke,
 }: {
+  panelRef: React.RefObject<HTMLElement | null>;
   minor: boolean;
   guardianName: string;
   athleteName: string;
@@ -453,13 +424,18 @@ function ConsentPanel({
   const ready = scopes.capture && scopes.storage && scopes.analysis && by.trim().length > 0;
 
   return (
-    <section>
+    <section id="consent-panel" ref={panelRef}>
       <h2>{t("Consent")}</h2>
       <p className="note" style={{ marginTop: 12 }}>
         {minor
           ? `${t("Under 18. A guardian grants consent before any recording.")} ${guardianName ? t("Guardian on file: {name}.", { name: guardianName }) : t("Add a guardian name first.")}`
           : t("{name} can grant consent directly.", { name: athleteName })}
       </p>
+      {revoked && !allowed ? (
+        <p className="note" style={{ marginTop: 12 }}>
+          {t("Consent revoked. Grant it again below to start a test.")}
+        </p>
+      ) : null}
       <p style={{ marginTop: 16 }}>
         <span className={allowed ? "pill pill-good" : revoked ? "pill pill-bad" : "pill pill-warn"}>
           {allowed ? t("Capture allowed") : revoked ? t("Consent revoked") : t("Not granted")}

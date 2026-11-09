@@ -17,13 +17,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const show = useCallback((next: string, opts?: { successHaptic?: boolean }) => {
     if (!next.trim()) return;
-    if (opts?.successHaptic !== false) hapticSuccess();
+    if (opts?.successHaptic) hapticSuccess();
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
     if (clearTimer.current) window.clearTimeout(clearTimer.current);
     setMessage(next);
     setVisible(true);
-    hideTimer.current = window.setTimeout(() => setVisible(false), 2600);
-    clearTimer.current = window.setTimeout(() => setMessage(null), 3000);
+    hideTimer.current = window.setTimeout(() => setVisible(false), 2200);
+    clearTimer.current = window.setTimeout(() => setMessage(null), 2600);
   }, []);
 
   useEffect(

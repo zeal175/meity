@@ -26,7 +26,7 @@ import {
  * All geometry is in pixels against a floor axis learnt while the athlete lies in the start
  * position, so camera roll and aspect ratio do not bend the angles.
  */
-export const SITUP_MODEL = "situp-side-2";
+export const SITUP_MODEL = "situp-side-3";
 
 export const SITUP = {
   /** Torso elevation (degrees from the mat) at or below which the back is down. */
@@ -39,6 +39,12 @@ export const SITUP = {
    * start position. A real bottom lasts well over 150 ms even in fast sit-ups.
    */
   downHoldMs: 60,
+  /**
+   * Torso elevations a body doing sit-ups can have. Outside this (a torso pointing at the feet)
+   * the model has swapped head and feet, and the frame is not measured.
+   */
+  minThetaDeg: -60,
+  maxThetaDeg: 150,
   /** The elbow–knee touch only counts with the torso at least this far up. */
   topMinDeg: 45,
   /** Elbow–knee distance, in torso lengths, that counts as touching. */
@@ -67,7 +73,17 @@ export const SITUP = {
   lyingHipDeg: 108,
   /** …with the torso within ~37° of level in the picture (horizontal share of its length). */
   lyingLevel: 0.8,
+  /** The same foul this many times in a row keeps its correction on screen. */
+  hintAfter: 2,
 } as const;
+
+/** What to tell the athlete when a foul keeps happening. */
+export const SITUP_FIX: Readonly<Record<string, string>> = {
+  "Elbows not back on the mat first": "Put the elbows flat on the mat before each sit-up",
+  "Elbows did not reach the knees": "Curl up until the elbows touch the knees",
+  "Fingers not clasped behind the neck": "Keep the fingers clasped behind the neck",
+  "Pushed off the floor with an elbow": "Do not push off the floor with an elbow",
+};
 
 export interface SitUpOptions {
   windowMs: number;
@@ -153,7 +169,10 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
   let phase: "wait" | "down" | "up" = "wait";
   let rep: Rep | null = null;
   let bottomElbowOnMat = true;
+  /** Before GO: the elbows were on the mat while lying in the start position. */
+  let preElbowOnMat = false;
   let count = 0;
+  let notCounted = 0;
   let lostRun = 0;
   let lastFrameT: number | null = null;
   let last: SitUpMetrics | null = null;
@@ -167,6 +186,10 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
   let lowFirst = 0;
   let lowLast = 0;
   let cue: Cue | null = null;
+  /** A correction kept on screen while the same foul repeats; cleared by a counted sit-up. */
+  let hint: Cue | null = null;
+  let streakLabel: string | null = null;
+  let streak = 0;
   const events: TestEvent[] = [];
   const pending: TestEvent[] = [];
   const kneeAtBottom: number[] = [];
@@ -183,7 +206,25 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     events.push(event);
     pending.push(event);
     cue = { text: ok ? `+1  ·  ${label}` : label, tone: ok ? "good" : "bad", at: t };
-    if (!ok) fouls[label] = (fouls[label] ?? 0) + 1;
+    if (ok) {
+      streakLabel = null;
+      streak = 0;
+      hint = null;
+      return;
+    }
+    fouls[label] = (fouls[label] ?? 0) + 1;
+    notCounted += 1;
+    const fix = SITUP_FIX[label];
+    // Losing sight of the athlete says nothing about their form: leave the streak alone.
+    if (!fix) return;
+    streak = label === streakLabel ? streak + 1 : 1;
+    streakLabel = label;
+    hint = streak >= SITUP.hintAfter ? { text: fix, tone: "warn", at: t } : null;
+  }
+
+  /** Elbow on the mat, or hidden (a side view often hides it; not counted against the athlete). */
+  function elbowDown(m: SitUpMetrics): boolean {
+    return m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
   }
 
   function refsFrom(u: Vec, L: number, kneeUp: Vec): Refs {
@@ -231,6 +272,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     // mat, and taking "up" from the thigh read a kneeling partner's upright back as lying.
     const r = refs ?? buildRefs() ?? { u: { x: torso.x < 0 ? -1 : 1, y: 0 }, n: { x: 0, y: -1 }, L: Math.max(8, len(torso)) };
     const theta = (Math.atan2(dot(torso, r.n), dot(torso, r.u)) * 180) / Math.PI;
+    if (theta < SITUP.minThetaDeg || theta > SITUP.maxThetaDeg) return null;
     const E = j.elbow;
     const elbowSeen = seen(E, 0.3);
     const ek = elbowSeen ? dist(E, K) / r.L : Infinity;
@@ -309,14 +351,14 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
         phase = "down";
         resetLow();
         noteLow(t, m);
-        bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
+        bottomElbowOnMat = elbowDown(m);
       }
       return;
     }
     if (phase === "down") {
       noteLow(t, m);
       if (downConfirmed()) downSeen = true;
-      if (m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio) bottomElbowOnMat = true;
+      if (elbowDown(m)) bottomElbowOnMat = true;
       if (m.knee != null && kneeAtBottom.length < 400) kneeAtBottom.push(m.knee);
       if (m.theta >= SITUP.riseDeg) {
         if (downConfirmed()) startRep(t, m.theta);
@@ -365,7 +407,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
       phase = "down";
       resetLow();
       noteLow(t, m);
-      bottomElbowOnMat = m.elbowH == null || m.elbowH <= SITUP.elbowMatRatio;
+      bottomElbowOnMat = elbowDown(m);
     }
   }
 
@@ -382,7 +424,9 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
       // Lying at GO: the stretch at the bottom before it counts as the start position.
       phase = last && last.theta <= SITUP.riseDeg ? "down" : "wait";
       if (phase === "wait") resetLow();
-      bottomElbowOnMat = true;
+      // The start position has the elbows on the mat too (handbook), so the first sit-up is
+      // judged like every other one. Lying at GO: the frames before GO are its bottom.
+      bottomElbowOnMat = preElbowOnMat;
       lostRun = 0;
     },
     push(frame: AnalyzerFrame) {
@@ -405,14 +449,20 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
           phase = "wait";
           last = null;
           resetLow();
+          preElbowOnMat = false;
         }
         athleteId = frame.athleteId;
       }
       const measured = pose ? measure(pose, t) : null;
       // Before GO, keep track of how long the athlete has been lying in the start position.
       if (startT == null && measured) {
-        if (measured.m.theta >= SITUP.riseDeg) resetLow();
-        else noteLow(t, measured.m);
+        if (measured.m.theta >= SITUP.riseDeg) {
+          resetLow();
+          preElbowOnMat = false;
+        } else {
+          noteLow(t, measured.m);
+          if (elbowDown(measured.m)) preElbowOnMat = true;
+        }
       }
       if (startT != null && t >= startT) {
         totalFrames += 1;
@@ -467,14 +517,25 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
         { id: "hands", label: "Hands behind neck", ok: !lastTracked || !m ? null : m.handOff !== true },
       ];
       const left = startT == null ? options.windowMs : Math.max(0, endT - t);
+      // While a foul repeats, its correction takes the place of the foul's own label and stays
+      // up between sit-ups (fast athletes foul again before a cue would time out).
+      const fresh = cue && t - cue.at < 1600 ? cue : null;
+      const shown = running && hint && (!fresh || fresh.text === streakLabel) ? hint : fresh;
       return {
         primary: String(count),
         unit: count === 1 ? "sit-up" : "sit-ups",
-        caption: startT == null ? "Lie back, knees bent, fingers clasped behind the neck" : finished ? "Time" : "{s} s left",
-        captionParams: { s: (left / 1000).toFixed(1) },
+        caption:
+          startT == null
+            ? "Lie back, knees bent, fingers clasped behind the neck"
+            : finished
+              ? "Time"
+              : notCounted
+                ? "{s} s left · {n} not counted"
+                : "{s} s left",
+        captionParams: { s: (left / 1000).toFixed(1), n: notCounted },
         status: finished ? "done" : running ? "running" : "setup",
         gauge: m ? clamp(m.theta / 80, 0, 1) : null,
-        cue: cue && t - cue.at < 1600 ? cue : null,
+        cue: shown,
         checks,
       };
     },

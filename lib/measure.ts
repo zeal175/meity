@@ -92,7 +92,8 @@ const RIGHT_SIDE = [RIGHT_SHOULDER, RIGHT_HIP, RIGHT_KNEE];
 
 export function recordMode(code: TestCode): RecordMode {
   if (code === "sit-ups") return "reps";
-  if (code === "sprint-30" || code === "shuttle" || code === "endurance") return "clock";
+  // 800 m uses EnduranceTimer (coach laps or GPS), not the camera clock.
+  if (code === "sprint-30" || code === "shuttle") return "clock";
   if (code === "sit-reach") return "reach";
   if (code === "vertical-jump" || code === "broad-jump" || code === "medicine-ball") return "tape";
   return "none";

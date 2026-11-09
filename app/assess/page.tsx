@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect } from "react";
-import { Screen } from "@/components/Screen";
+import { BrandKicker, Screen } from "@/components/Screen";
 import { PROTOCOLS, resolveVariant, scoringLabel } from "@/lib/domain";
 import { useT } from "@/lib/i18n";
+import { canAccessAthlete } from "@/lib/role";
 import { canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
 import { capturePlan } from "@/lib/tests/plans";
@@ -13,7 +14,7 @@ import type { Protocol } from "@/lib/types";
 
 export default function TestCatalogPage() {
   return (
-    <Suspense fallback={<Screen><p className="kicker">AthleteVision</p></Screen>}>
+    <Suspense fallback={<Screen><BrandKicker /></Screen>}>
       <CatalogBody />
     </Suspense>
   );
@@ -29,11 +30,15 @@ function CatalogBody() {
   const allowed = athlete && db ? canCapture(consentFor(db, athlete.id)) : false;
 
   useEffect(() => {
-    document.title = `${t("Choose a test")} · AthleteVision`;
+    document.title = `${t("Choose a test")} · ${t("AthleteVision")}`;
+    if (db && athleteId && !canAccessAthlete(db, athleteId)) {
+      router.replace("/athletes");
+      return;
+    }
     if (db && athlete && !allowed) {
       router.replace(`/athletes/detail?id=${encodeURIComponent(athlete.id)}`);
     }
-  }, [db, athlete, allowed, router, t]);
+  }, [db, athlete, athleteId, allowed, router, t]);
 
   const camera = PROTOCOLS.filter((item) => capturePlan(item.code));
   const other = PROTOCOLS.filter((item) => !capturePlan(item.code));

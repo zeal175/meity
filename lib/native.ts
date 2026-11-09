@@ -7,7 +7,7 @@ import type { PaletteId } from "@/lib/theme";
  * The app's own small native plugin ("Station"), in MainActivity's package on Android and in
  * SceneDelegate.swift on iOS:
  *  - print: the system print sheet for the current page, which also offers "Save as PDF".
- *    The page is laid out by the print CSS, and the WebView shapes Hindi text correctly.
+ *    The page is laid out by the print CSS, and the WebView shapes Tamil text correctly.
  *  - keepAwake: keeps the screen on during an attempt (older WebViews have no Wake Lock API).
  * In a plain browser both fall back to the web APIs.
  */

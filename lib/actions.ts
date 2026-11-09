@@ -1,4 +1,4 @@
-import { getProtocol } from "./domain";
+import { getProtocol, isMinor } from "./domain";
 import type {
   Assessment,
   Athlete,
@@ -16,6 +16,11 @@ import type {
   TestCode,
   Validity,
 } from "./types";
+
+/** Guardian is only kept for under-18 profiles. Adults always store an empty guardian name. */
+function guardianForDob(dob: string, guardianName: string): string {
+  return isMinor(dob) ? guardianName.trim() : "";
+}
 
 /**
  * Pure updates for the on-device record.
@@ -86,7 +91,7 @@ export function createAthlete(
     dob: input.dob,
     sex: input.sex,
     organisation: input.organisation.trim(),
-    guardianName: input.guardianName.trim(),
+    guardianName: guardianForDob(input.dob, input.guardianName),
     motherHeightCm: input.motherHeightCm ?? null,
     fatherHeightCm: input.fatherHeightCm ?? null,
     motherHeightSource: input.motherHeightSource ?? null,
@@ -125,7 +130,7 @@ export function updateAthlete(
     dob: input.dob,
     sex: input.sex,
     organisation: input.organisation.trim(),
-    guardianName: input.guardianName.trim(),
+    guardianName: guardianForDob(input.dob, input.guardianName),
     motherHeightCm: input.motherHeightCm === undefined ? current.motherHeightCm : input.motherHeightCm,
     fatherHeightCm: input.fatherHeightCm === undefined ? current.fatherHeightCm : input.fatherHeightCm,
     motherHeightSource:
@@ -282,5 +287,26 @@ export function saveAttempt(
     attempts: [...db.attempts, attempt],
     media,
     audit: [...db.audit, audit(input.assessorName, "record", "attempt", attempt.id)],
+  };
+}
+
+/**
+ * Demo-only handshake for the reconnect step in the submission video.
+ * Marks queued assessments as synced on-device. Never sets media.cloudPath or uploadedAt,
+ * so no video leaves the phone.
+ */
+export function simulateSyncHandshake(db: DB): { db: DB; synced: number } {
+  const queued = db.assessments.filter((item) => item.syncStatus === "queued");
+  if (!queued.length) return { db, synced: 0 };
+  const actor = db.session?.name || "Coach";
+  return {
+    synced: queued.length,
+    db: {
+      ...db,
+      assessments: db.assessments.map((item) =>
+        item.syncStatus === "queued" ? { ...item, syncStatus: "synced" as const } : item,
+      ),
+      audit: [...db.audit, audit(actor, "sync", "queue", "local-handshake")],
+    },
   };
 }

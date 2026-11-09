@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo } from "react";
 import { Evidence } from "@/components/Evidence";
 import { Logo } from "@/components/Icons";
-import { Screen } from "@/components/Screen";
+import { BrandKicker, Screen } from "@/components/Screen";
 import { bmiReading } from "@/lib/bmi";
 import {
   ageGroup,
@@ -36,7 +36,7 @@ import type { TestCode } from "@/lib/types";
 
 export default function ReportCardPage() {
   return (
-    <Suspense fallback={<Screen><p className="kicker">AthleteVision</p></Screen>}>
+    <Suspense fallback={<Screen><BrandKicker /></Screen>}>
       <CardBody />
     </Suspense>
   );
@@ -50,7 +50,9 @@ function CardBody() {
   const athlete = db?.athletes.find((item) => item.id === id);
 
   useEffect(() => {
-    document.title = athlete ? `${athlete.name} · ${t("Report card")} · AthleteVision` : `${t("Report card")} · AthleteVision`;
+    document.title = athlete
+      ? `${athlete.name} · ${t("Report card")} · ${t("AthleteVision")}`
+      : `${t("Report card")} · ${t("AthleteVision")}`;
   }, [athlete, t]);
 
   return (
@@ -106,7 +108,7 @@ function Card({ athleteId }: { athleteId: string }) {
         <div>
           <div className="brand card-brand">
             <Logo />
-            AthleteVision
+            {t("AthleteVision")}
           </div>
           <p className="kicker">{t("Athlete report card")}</p>
           <h1>{athlete.name}</h1>

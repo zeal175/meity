@@ -382,8 +382,8 @@ export function Recorder({
       try {
         const mimeType = pickRecorderMimeType();
         const recorder = mimeType
-          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_200_000 })
-          : new MediaRecorder(stream, { videoBitsPerSecond: 1_200_000 });
+          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 })
+          : new MediaRecorder(stream, { videoBitsPerSecond: 6_000_000 });
         recorder.ondataavailable = (event) => {
           if (event.data.size > 0) videoChunksRef.current.push(event.data);
         };
@@ -455,7 +455,7 @@ export function Recorder({
           : "recording";
 
   const status = tooSlow
-    ? "This phone cannot keep a steady pose rate after low-power settings. Use a stronger phone for AI tests."
+    ? "Pose rate too low on this phone. Prefer a stronger device for AI tests."
     : camera === "blocked"
       ? "Camera permission is off. Allow the camera, then open this screen again."
       : camera === "opening"
@@ -575,10 +575,7 @@ export function Recorder({
       </header>
       {tooSlow ? (
         <div className="recorder-alert" role="alert">
-          <p>
-            Pose tracking stayed below {profile.minPoseFps} samples per second after low-power settings. Sudden
-            moves will be missed on this phone. Switch to a stronger device for AI-measured tests.
-          </p>
+          <p>Pose too slow (&lt;{profile.minPoseFps}/s). Use a stronger phone for AI tests.</p>
           <div className="recorder-alert-actions">
             {allowManual ? (
               <button className="cam-text" type="button" onClick={onManual}>
