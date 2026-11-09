@@ -1788,9 +1788,174 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
   border-radius: 50%;
   background: rgba(247, 244, 238, 0.35);
 }
-.capture-chips li.is-ok::before { background: var(--accent); box-shadow: 0 0 8px rgba(255, 174, 106, 0.55); }
-.capture-chips li.is-bad { color: #fff; border-color: rgba(255, 174, 106, 0.55); }
-.capture-chips li.is-bad::before { background: var(--warn); }
+/* Green for fine, red for a problem: the readiness chips must be readable at a glance. */
+.capture-chips li.is-ok::before { background: #4ade80; box-shadow: 0 0 8px rgba(74, 222, 128, 0.55); }
+.capture-chips li.is-bad { color: #fff; border-color: rgba(248, 113, 113, 0.8); background: rgba(127, 29, 29, 0.62); }
+.capture-chips li.is-bad::before { background: #f87171; }
+
+/* Top of the camera screen: the wall-mark bar, the coach line, then the chips and the reading.
+   One column, so nothing overlaps whatever wraps. The picture stays tappable through it. */
+.capture-hud {
+  position: absolute;
+  z-index: 3;
+  top: calc(62px + env(safe-area-inset-top));
+  left: calc(12px + env(safe-area-inset-left));
+  right: calc(12px + env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.capture-hud.is-aiming { opacity: 0.25; }
+.capture-hud-row { display: flex; align-items: flex-start; gap: 10px; }
+.capture-hud .capture-chips { position: static; flex: 1 1 auto; min-width: 0; }
+.capture-hud .capture-readout { position: static; flex: none; margin-left: auto; }
+
+/* The one thing to fix now. Solid, large and coloured by how much it matters. */
+.capture-coach {
+  --coach: #fbbf24;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 560px;
+  padding: 10px 14px 10px 10px;
+  border-radius: 14px;
+  background: rgba(10, 10, 10, 0.86);
+  border: 1.5px solid var(--coach);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: capture-coach-in 0.2s ease-out both;
+}
+.capture-coach.tone-bad { --coach: #f87171; }
+.capture-coach.tone-warn { --coach: #fbbf24; }
+.capture-coach.tone-good { --coach: #4ade80; }
+.capture-coach p { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: #fff; }
+.capture-coach-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--coach);
+  color: #0b0b0b;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+}
+@keyframes capture-coach-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Wall and tape marks: a slim translucent bar (step, prompt, the mark's reading, undo, back). */
+.capture-markbar {
+  pointer-events: auto;
+  max-width: 560px;
+  padding: 9px 10px 10px 12px;
+  border-radius: 16px;
+  background: rgba(14, 14, 14, 0.8);
+  border: 1px solid rgba(255, 174, 106, 0.35);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--ink);
+}
+.capture-markbar.is-low {
+  position: absolute;
+  z-index: 4;
+  left: calc(12px + env(safe-area-inset-left));
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  margin: 0 auto;
+}
+.capture-markbar-head { display: flex; align-items: center; gap: 8px; }
+.capture-markbar-head p { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; line-height: 1.25; }
+.capture-markbar-head .cam-mini { width: 34px; height: 34px; }
+.capture-markbar-step {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.capture-markbar-tools { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
+.capture-markbar-value {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: rgba(247, 244, 238, 0.8);
+}
+/* 17 px keeps iOS from zooming the page when the field is focused. */
+.capture-markbar-value input {
+  width: 76px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 174, 106, 0.6);
+  background: rgba(0, 0, 0, 0.5);
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.capture-markbar-value input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.capture-markbar-hint { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.3; color: rgba(247, 244, 238, 0.72); }
+.cam-chip {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f7f4ee;
+  font-size: 13.5px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.cam-chip:active { transform: scale(0.97); }
+.cam-chip:disabled { opacity: 0.4; }
+
+/* Setup line before marking: one sentence and one button (close is the x in the top bar). */
+.capture-setupbar {
+  position: absolute;
+  z-index: 5;
+  left: calc(12px + env(safe-area-inset-left));
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  border-radius: 18px;
+  background: rgba(14, 14, 14, 0.86);
+  border: 1px solid rgba(255, 174, 106, 0.25);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--ink);
+  animation: capture-bar-rise 0.3s var(--ease-out) both;
+}
+.capture-setupbar-text { flex: 1; min-width: 0; }
+.capture-setupbar-text p { margin: 0; font-size: 14px; line-height: 1.35; }
+.capture-setupbar-text .capture-card-kicker { margin-bottom: 2px; font-size: 11px; }
+.capture-setupbar .capture-warn { margin-top: 6px; font-size: 12.5px; }
+.capture-setupbar .cam-primary { flex: none; min-height: 44px; padding: 0 16px; font-size: 14.5px; }
+@keyframes capture-bar-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
 
 .capture-banner {
   position: absolute;
@@ -2119,13 +2284,6 @@ html[data-appearance="light"] .capture-brief .setup-diagram {
 .setup-diagram .dg-cap { font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; fill: var(--dg-cap); }
 html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
 
-.capture-calibrate { padding: 12px 16px 14px; }
-.capture-calibrate.is-top {
-  bottom: auto;
-  top: calc(64px + env(safe-area-inset-top));
-}
-.capture-calibrate-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.capture-calibrate .capture-actions { margin-top: 8px; }
 .capture-card-mini {
   width: min(calc(100vw - 24px), 400px);
   max-height: none;
@@ -2147,49 +2305,6 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
   padding: 0 14px;
   font-size: 14px;
 }
-.capture-step-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 !important;
-  font-size: 14px !important;
-  font-weight: 600;
-  line-height: 1.35 !important;
-}
-.capture-step-line .capture-card-kicker {
-  flex: none;
-}
-.capture-value {
-  margin-top: 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  color: rgba(247, 244, 238, 0.8);
-}
-.capture-value-mini {
-  margin-top: 8px;
-}
-.capture-value input {
-  width: 96px;
-  min-height: 44px;
-  padding: 6px 10px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 174, 106, 0.55);
-  background: rgba(12, 12, 12, 0.65);
-  color: var(--ink);
-  font-size: 20px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.capture-value-mini input {
-  width: 84px;
-  min-height: 40px;
-  font-size: 18px;
-}
-.capture-value input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .capture-orient.capture-card-mini,
 .capture-card.capture-orient {
   padding: 14px 16px;
@@ -2415,6 +2530,8 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
   .capture-chips { top: calc(54px + env(safe-area-inset-top)); right: calc(130px + env(safe-area-inset-right)); }
   .capture-readout { top: calc(84px + env(safe-area-inset-top)); right: calc(132px + env(safe-area-inset-right)); }
   .capture-readout b { font-size: 64px; }
+  .capture-hud { top: calc(54px + env(safe-area-inset-top)); right: calc(130px + env(safe-area-inset-right)); }
+  .capture-markbar.is-low, .capture-setupbar { right: calc(130px + env(safe-area-inset-right)); bottom: 10px; }
   .capture-card {
     left: calc(12px + env(safe-area-inset-left));
     transform: none;
@@ -2423,7 +2540,6 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
     max-height: calc(100dvh - 20px);
     animation: sheet-rise 0.42s var(--ease-out) both;
   }
-  .capture-calibrate.is-top { top: 10px; }
   .capture-cue, .capture-scrub, .capture-scale, .capture-banner.is-soft { left: calc(50% - 59px); }
   .capture-cue { bottom: 18px; }
   .capture-scrub { bottom: 14px; width: min(calc(100vw - 170px), 560px); }
@@ -2432,7 +2548,8 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .capture-count, .capture-cue, .capture-progress span { animation: none; }
+  .capture-count, .capture-cue, .capture-progress span, .capture-coach, .capture-setupbar { animation: none; }
+  .capture-hud { transition: none; }
   .capture::after { transition: none; }
 }
 

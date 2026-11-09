@@ -124,7 +124,7 @@ function preciseLook(engine: PoseEngine | null, video: HTMLVideoElement, w: numb
   const rgba = g.getImageData(0, 0, w, h).data;
   const grey = new Uint8ClampedArray(w * h);
   for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
-  return { pose: result.poses[index] ?? null, mask: result.masks[index] ?? null, grey };
+  return { pose: result.poses[index] ?? null, mask: result.masks[index] ?? null, grey: { x: 0, y: 0, width: w, height: h, data: grey } };
 }
 
 async function run(job: Job): Promise<Result> {

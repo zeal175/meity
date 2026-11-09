@@ -1,5 +1,5 @@
 import { add, clamp, cross, dist, dot, len, makeLineScale, quantile, scale as scaleVec, sub, unit, type LineScale } from "../vision/geometry";
-import type { Keypoint, SegMask, Vec } from "../vision/types";
+import type { GreyPatch, Keypoint, SegMask, Vec } from "../vision/types";
 import type { Calibration, LinePoints } from "./calibration";
 import { scaleFrom } from "./calibration";
 
@@ -112,11 +112,25 @@ export function fingertip(elbow: Keypoint | null, wrist: Keypoint, knuckle: Keyp
 
 // ---------- person mask ----------
 
+/** Person probability at a frame pixel. A mask that covers only part of the frame reads 0 outside it. */
 export function maskValue(mask: SegMask, x: number, y: number, frameW: number, frameH: number): number {
-  const mx = Math.round((x / frameW) * mask.width - 0.5);
-  const my = Math.round((y / frameH) * mask.height - 0.5);
+  const r = mask.rect;
+  const mx = Math.round(((x - (r?.x ?? 0)) / (r?.w ?? frameW)) * mask.width - 0.5);
+  const my = Math.round(((y - (r?.y ?? 0)) / (r?.h ?? frameH)) * mask.height - 0.5);
   if (mx < 0 || my < 0 || mx >= mask.width || my >= mask.height) return 0;
   return mask.data[my * mask.width + mx];
+}
+
+/** Grey value at a frame pixel, from the nearest pixel inside the patch (flat outside it, so no false edge). */
+export function greyAt(patch: GreyPatch, x: number, y: number): number {
+  const px = clamp(Math.round(x) - patch.x, 0, patch.width - 1);
+  const py = clamp(Math.round(y) - patch.y, 0, patch.height - 1);
+  return patch.data[py * patch.width + px];
+}
+
+/** A whole frame of grey pixels as a patch (simulations and tools). */
+export function wholeFrame(data: Uint8ClampedArray, width: number, height: number): GreyPatch {
+  return { x: 0, y: 0, width, height, data };
 }
 
 /**
@@ -125,7 +139,7 @@ export function maskValue(mask: SegMask, x: number, y: number, frameW: number, f
  */
 export function vertexFromMask(
   mask: SegMask,
-  grey: Uint8ClampedArray | null,
+  grey: GreyPatch | null,
   frameW: number,
   frameH: number,
   head: Vec,
@@ -169,7 +183,7 @@ export function vertexFromMask(
       let g = 0;
       for (let dx = -2; dx <= 2; dx++) {
         const xx = clamp(cx + dx, 0, frameW - 1);
-        g += Math.abs(grey[(yy - 1) * frameW + xx] - grey[(yy + 1) * frameW + xx]);
+        g += Math.abs(greyAt(grey, xx, yy - 1) - greyAt(grey, xx, yy + 1));
       }
       if (g > bestGrad) {
         bestGrad = g;

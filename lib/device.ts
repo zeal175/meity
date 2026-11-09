@@ -67,12 +67,17 @@ const HIGH: DeviceProfile = {
   reason: "This device can sustain a higher pose rate.",
 };
 
+/** iPhones on iOS 15 or later: WebGL 2 and an Apple GPU, which runs the pose models several times faster than the WASM CPU path. */
+const IPHONE: DeviceProfile = {
+  ...MID,
+  reason: "iPhone: pose models run on the GPU.",
+};
+
 /** Classify the phone before the camera opens. Conservative for iPhone X / modest Android. */
 export function classifyDevice(input: {
   ua?: string;
   cores?: number;
   memoryGb?: number;
-  reducedMotion?: boolean;
 } = {}): DeviceProfile {
   const ua = input.ua ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
   const cores =
@@ -82,20 +87,19 @@ export function classifyDevice(input: {
     (typeof navigator !== "undefined"
       ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
       : undefined);
-  const reducedMotion =
-    input.reducedMotion ??
-    (typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false);
 
   const ios = /iPhone|iPad|iPod/i.test(ua);
   const iphoneMatch = /iPhone OS (\d+)[._](\d+)/i.exec(ua);
   const iosMajor = iphoneMatch ? Number(iphoneMatch[1]) : null;
-  // iPhone X shipped with iOS 11; treat iOS 11–14 class phones as low/mid.
+  // iPhone X shipped with iOS 11; iOS 14 and older have no WebGL 2, so the GPU delegate cannot run.
   const oldIphone = ios && iosMajor != null && iosMajor <= 14;
+  if (oldIphone) return { ...LOW, reason: "Older iPhone class. Using low-power camera and pose settings." };
+  // Safari caps hardwareConcurrency and hides deviceMemory, so neither says anything about an
+  // iPhone: reading them put every iPhone on the slow CPU path.
+  if (ios) return IPHONE;
 
-  if (reducedMotion || (memoryGb != null && memoryGb <= 2) || cores <= 4 || oldIphone) {
-    return { ...LOW, reason: oldIphone ? "Older iPhone class. Using low-power camera and pose settings." : LOW.reason };
+  if ((memoryGb != null && memoryGb <= 2) || cores <= 4) {
+    return LOW;
   }
   if ((memoryGb != null && memoryGb <= 4) || cores <= 6) {
     return MID;

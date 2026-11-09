@@ -24,11 +24,31 @@ export interface PoseFrame {
   poses: Pose[];
 }
 
+/** A rectangle of the frame in video pixels. */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface SegMask {
   width: number;
   height: number;
   /** Person probability per pixel, row-major, 0..1. */
   data: Float32Array;
+  /** The part of the frame the mask covers, in video pixels. Absent: the whole frame. */
+  rect?: Rect;
+}
+
+/** Greyscale pixels of one rectangle of the frame, at full resolution. */
+export interface GreyPatch {
+  /** Top-left corner of the patch in video pixels. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
 }
 
 /** BlazePose landmark indices (33 points). 19/20 are the index-finger knuckles, not the tips. */

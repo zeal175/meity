@@ -66,7 +66,16 @@ const withNoise = (j: Joints, near: "left" | "right", r: () => number, noisePx: 
 
 // ---------------------------------------------------------------- height
 
-export function simHeight(o: { statureCm: number; fps?: number; noisePx?: number; seed?: number }): Sim {
+export function simHeight(o: {
+  statureCm: number;
+  fps?: number;
+  noisePx?: number;
+  seed?: number;
+  /** Where the heel landmarks land on the wall scale (cm): 1 against the wall, below 0 standing out from it, above ~7 heels raised. */
+  heelCm?: number;
+  /** Shoulders moved sideways (px): leaning. */
+  leanPx?: number;
+}): Sim {
   const W = 720;
   const H = 1280;
   const ppc = 4;
@@ -85,13 +94,13 @@ export function simHeight(o: { statureCm: number; fps?: number; noisePx?: number
   const earY = headC.y + 2;
   const side = (sign: number): Joints => ({
     head: { x: cx + sign * 30, y: earY },
-    shoulder: { x: cx + sign * 70, y: yAt(S * 0.82) },
+    shoulder: { x: cx + sign * 70 + (o.leanPx ?? 0), y: yAt(S * 0.82) },
     elbow: { x: cx + sign * 80, y: yAt(S * 0.67) },
     wrist: { x: cx + sign * 82, y: yAt(S * 0.5) },
     hip: { x: cx + sign * 40, y: yAt(S * 0.53) },
     knee: { x: cx + sign * 40, y: yAt(S * 0.28) },
-    ankle: { x: cx + sign * 40, y: yAt(4) },
-    heel: { x: cx + sign * 40, y: yAt(1) },
+    ankle: { x: cx + sign * 40, y: yAt((o.heelCm ?? 1) + 3) },
+    heel: { x: cx + sign * 40, y: yAt(o.heelCm ?? 1) },
     toe: { x: cx + sign * 45, y: yAt(0) },
   });
   const joints: Joints = { ...side(-1), far: side(1) };
@@ -104,7 +113,7 @@ export function simHeight(o: { statureCm: number; fps?: number; noisePx?: number
   const steps: Step[] = times(o.fps ?? 30, 7000).map((t) => ({
     t,
     poses: [makePose(joints, { near: "left", farVis: 0.9, noisePx: o.noisePx ?? 1.5, r })],
-    precise: () => ({ pose: precisePose, mask, grey }),
+    precise: () => ({ pose: precisePose, mask, grey: { x: 0, y: 0, width: W, height: H, data: grey } }),
     level: { pitch: 0.4, roll: 0.6 },
   }));
   return {

@@ -188,6 +188,44 @@ export async function openCamera(request: CameraRequest): Promise<OpenCamera> {
 }
 
 /**
+ * Asks an open camera for a sharper mode, for tests that read a still frame against a scale
+ * (height). Opening with width/height constraints made some WebViews pick cropped modes like
+ * 960×443, so the stream is opened plainly and only then asked for more. Anything that is not a
+ * normal 4:3 or 16:9 mode, or not sharper, is undone. Returns the new size, or null if unchanged.
+ */
+export async function raiseResolution(stream: MediaStream, longSide: number): Promise<{ width: number; height: number } | null> {
+  const track = stream.getVideoTracks()[0];
+  if (!track || typeof track.applyConstraints !== "function" || typeof track.getSettings !== "function") return null;
+  const before = track.getSettings();
+  const bw = before.width ?? 0;
+  const bh = before.height ?? 0;
+  if (!bw || !bh || Math.max(bw, bh) >= longSide * 0.95) return null;
+  // Same orientation as the phone reports it (Safari and Chrome differ), scaled up.
+  const k = longSide / Math.max(bw, bh);
+  const ask = (w: number, h: number) =>
+    Promise.race([
+      track.applyConstraints({ width: { ideal: w }, height: { ideal: h } }),
+      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 2500)),
+    ]);
+  try {
+    await ask(Math.round(bw * k), Math.round(bh * k));
+  } catch {
+    return null;
+  }
+  const after = track.getSettings();
+  const aw = after.width ?? 0;
+  const ah = after.height ?? 0;
+  const ratio = aw && ah ? Math.max(aw, ah) / Math.min(aw, ah) : 0;
+  if (ratio > 1.3 && ratio < 1.8 && Math.max(aw, ah) > Math.max(bw, bh)) return { width: aw, height: ah };
+  try {
+    await ask(bw, bh);
+  } catch {
+    // Keep whatever mode the camera is in now.
+  }
+  return null;
+}
+
+/**
  * Size the live <video> to cover a box with explicit pixel geometry.
  * Never apply scaleX/transform here — on WebKit/Android WebView, transforming the
  * <video> once permanently breaks sizing for that element (cold start fine; after

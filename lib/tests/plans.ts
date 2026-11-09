@@ -46,6 +46,11 @@ export interface CapturePlan {
   level: boolean;
   /** Requested capture rate. Jumps and sprints benefit from 60 fps where the phone allows. */
   fps: number;
+  /**
+   * Long side (px) to ask the camera for after it opens. Height reads the head against the wall
+   * marks: 1280 px halves the size of a pixel on the wall (about 0.3 cm at 2.5 m, 0.55 cm at 640).
+   */
+  cameraLongSide?: number;
   /** Safety stop for armed tests that never see the action. */
   maxMs: number;
   /** Loads the full model + person mask during setup for still-frame reads (height, reach, landing). */
@@ -78,7 +83,8 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     motion: false,
     level: true,
     fps: 30,
-    maxMs: 15_000,
+    cameraLongSide: 1280,
+    maxMs: 22_000,
     precise: true,
     keyFrames: 20,
     keyFrameGapMs: 700,

@@ -192,11 +192,18 @@ const lowPhone = classifyDevice({ cores: 4, memoryGb: 2, ua: "iPhone OS 14_0" })
 assert(lowPhone.tier === "low" && lowPhone.camera.width === 640 && lowPhone.preferCpu, "Baseline phones use low-power mode");
 assert(poseBudget(lowPhone).intervalMs === Math.round(1000 / 12), "Low tier targets about 12 pose samples per second");
 assert(classifyDevice({ cores: 6, memoryGb: 4, ua: "Android 10" }).tier === "mid", "Mid phones stay balanced");
+{
+  // Safari reports 2–4 cores and no memory on every iPhone: that must not push it onto the CPU path.
+  const iphone = classifyDevice({ cores: 4, ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)" });
+  assert(iphone.tier !== "low" && !iphone.preferCpu, "iPhones on iOS 15+ use the GPU whatever Safari reports for cores");
+}
 assert(classifyDevice({ cores: 8, memoryGb: 8, ua: "Android 14" }).camera.width === 1280, "Strong phones keep 720p");
 const constraints = cameraConstraints(lowPhone);
+// Facing only: width/height caps made some WebViews pick cropped modes like 960×443. Sharper
+// modes are asked for after the camera opens (raiseResolution), and only by the tests that need them.
 assert(
-  typeof constraints.video === "object" && constraints.video !== null && "width" in constraints.video && (constraints.video.width as { max?: number }).max === 640,
-  "Low-power camera maxes at 640 px wide",
+  typeof constraints.video === "object" && constraints.video !== null && !("width" in constraints.video) && !("height" in constraints.video),
+  "The camera opens with the facing direction only, no size caps",
 );
 assert(motionThreshold(50) === 0.03 && motionThreshold(120) > 0.03, "Motion gate widens at slow cadence");
 const healthy = summarizePosePerf(

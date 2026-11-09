@@ -16,12 +16,12 @@ import {
   attachStream,
   layoutVideoCover,
   openCamera,
+  raiseResolution,
   startFrameLoop,
   stopStream,
   type FrameTick,
 } from "@/lib/vision/frames";
-import { clamp, dist, fitContain, fitCover, screenToVideo, type Fit } from "@/lib/vision/geometry";
-import { poseCentre } from "@/lib/vision/filters";
+import { clamp, fitContain, fitCover, screenToVideo, type Fit } from "@/lib/vision/geometry";
 import { MotionSensor, type MotionSample } from "@/lib/vision/motion";
 import { AthletePipeline } from "@/lib/vision/pipeline";
 import { getPoseEngine, type PoseEngine } from "@/lib/vision/runtime";
@@ -29,6 +29,7 @@ import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from 
 import type { Pose, Vec } from "@/lib/vision/types";
 import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
 import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
+import { liveSource, preciseLook } from "./precise";
 
 export interface CaptureResult {
   outcome: Outcome;
@@ -107,7 +108,8 @@ export function CaptureScreen({
   const [fps, setFps] = useState(0);
   const [portrait, setPortrait] = useState(false);
   const [loupe, setLoupe] = useState<{ x: number; y: number } | null>(null);
-  const [cardTop, setCardTop] = useState(false);
+  /** The wall-mark bar sits at the top; the assessor can move it to the bottom if it covers a mark. */
+  const [markbarLow, setMarkbarLow] = useState(false);
   const [meta, setMeta] = useState("");
   const [recording, setRecording] = useState(false);
   const [analyzerVersion, setAnalyzerVersion] = useState(0);
@@ -129,6 +131,10 @@ export function CaptureScreen({
   const engineRef = useRef<PoseEngine | null>(null);
   const preciseRef = useRef<PoseEngine | null>(null);
   const preciseBusyRef = useRef(false);
+  /** Earliest time (performance.now) for the next precise look, and the last looks' cost. */
+  const preciseNextRef = useRef(0);
+  const preciseMsRef = useRef<number[]>([]);
+  const preciseWholeRef = useRef(false);
   const pipelineRef = useRef<AthletePipeline | null>(null);
   const zoomRef = useRef<ZoomAssist | null>(null);
   const zoomEnginesRef = useRef<ZoomEngines | null>(null);
@@ -277,6 +283,8 @@ export function CaptureScreen({
             return;
           }
           streamRef.current = opened.stream;
+          if (plan.cameraLongSide) await raiseResolution(opened.stream, plan.cameraLongSide);
+          if (cancelled) return;
           facingRef.current = "environment";
           setFacing("environment");
           const box = boxRef.current;
@@ -536,7 +544,7 @@ export function CaptureScreen({
     const tickNo = ++tickNoRef.current;
     if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
       try {
-        const result = engine.detect(video, tick.width, tick.height, tick.t);
+        const result = engine.detect(liveSource(video, tick.width, tick.height, engine.delegate), tick.width, tick.height, tick.t);
         poses = result.poses;
         inferMs += result.inferenceMs;
       } catch {
@@ -580,9 +588,20 @@ export function CaptureScreen({
         }
       }
       let precise: PreciseFrame | null = null;
-      if (analyzer.needsPrecise?.(tick.t)) {
+      if (analyzer.needsPrecise?.(tick.t) && now >= preciseNextRef.current) {
         ensurePrecise();
-        precise = preciseLook(preciseRef.current, video, tick, tracked.athlete);
+        const preciseEngine = preciseRef.current;
+        if (preciseEngine) {
+          const began = performance.now();
+          precise = preciseLook(preciseEngine, video, tick, tracked.athlete, analyzer.preciseGrey?.() ?? null, preciseWholeRef.current);
+          // A crop that loses the athlete is retried once on the whole frame.
+          preciseWholeRef.current = !precise?.pose && !preciseWholeRef.current;
+          const spent = performance.now() - began;
+          preciseMsRef.current.push(spent);
+          if (preciseMsRef.current.length > 10) preciseMsRef.current.shift();
+          // At most about a third of the time on precise looks, so tracking stays smooth on slow phones.
+          preciseNextRef.current = performance.now() + spent * 2;
+        }
       }
       const tiltNow = tiltRef.current;
       analyzer.push({
@@ -721,6 +740,7 @@ export function CaptureScreen({
     setNotice("");
     try {
       const opened = await openCamera(liveCameraRequest(next));
+      if (plan.cameraLongSide) await raiseResolution(opened.stream, plan.cameraLongSide);
       const previous = streamRef.current;
       streamRef.current = opened.stream;
       stopStream(previous);
@@ -1028,6 +1048,9 @@ export function CaptureScreen({
   // ---------- view ----------
   const engine = engineRef.current;
   const avgInfer = inferRef.current.length ? Math.round(inferRef.current.reduce((a, b) => a + b, 0) / inferRef.current.length) : 0;
+  const avgPrecise = preciseMsRef.current.length
+    ? Math.round(preciseMsRef.current.reduce((a, b) => a + b, 0) / preciseMsRef.current.length)
+    : 0;
   const levelOk = !plan.level || !tilt.available ? null : tilt.pitch <= 2.5 && tilt.roll <= 2.5;
   const lightOk = light == null ? null : light > 45 && light < 230;
   const speedOk = !plan.pose || modelState !== "ready" || fps === 0 ? null : fps >= 12;
@@ -1070,6 +1093,76 @@ export function CaptureScreen({
   else if (modelState === "failed") underLabel = t("Pose model failed");
   else if (source === "file") underLabel = t("Analyse from here");
   else underLabel = plan.start === "countdown" ? t("Start · 3-2-1 GO") : t("Start, then the athlete goes");
+
+  // The one thing to fix, from the analyzer, while the athlete gets ready and during the attempt.
+  const coachLine =
+    view?.coach && !guide.showOrientBlock && (stage === "ready" || stage === "countdown" || stage === "running") ? view.coach : null;
+
+  const readout =
+    showReadout && view && !guide.showOrientBlock ? (
+      <div className="capture-readout" aria-live="polite">
+        <b>{view.primary}</b>
+        {view.unit ? <i>{t(view.unit)}</i> : null}
+        <span>{t(view.caption, view.captionParams)}</span>
+        {view.gauge != null && stage === "running" ? (
+          <span className="capture-gauge" aria-hidden="true">
+            <span style={{ height: `${Math.round(clamp(view.gauge, 0, 1) * 100)}%` }} />
+          </span>
+        ) : null}
+      </div>
+    ) : null;
+
+  // Wall and tape marks: a slim bar instead of a card, so the picture stays free to tap.
+  const markbar =
+    guide.showCalibrate && promptStep ? (
+      <div className={`capture-markbar${markbarLow ? " is-low" : ""}`} role="group" aria-label={t("Mark the setup")}>
+        <div className="capture-markbar-head">
+          <span className="capture-markbar-step">{t("{n}/{total}", { n: stepIndex + 1, total: steps.length })}</span>
+          <p>
+            {t(promptStep.prompt)}
+            {promptStep.kind === "line" ? ` · ${lineStart ? t("tap the far end") : t("tap the near end")}` : ""}
+          </p>
+          <button
+            className="cam-mini"
+            type="button"
+            onClick={() => setMarkbarLow((v) => !v)}
+            aria-label={markbarLow ? t("Move this bar to the top") : t("Move this bar to the bottom")}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 4v16M7 9l5-5 5 5M7 15l5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <div className="capture-markbar-tools">
+          {promptStep.kind === "mark" && promptStep.editable ? (
+            <label className="capture-markbar-value">
+              <span>{t("Mark reads")}</span>
+              <input
+                inputMode="decimal"
+                enterKeyHint="done"
+                value={values[promptStep.id] ?? ""}
+                onChange={(event) => setValues((current) => ({ ...current, [promptStep.id]: event.target.value }))}
+                aria-label={t("Reading at this mark")}
+              />
+              <span>{promptStep.unit ?? "cm"}</span>
+            </label>
+          ) : (
+            <span className="capture-markbar-hint">{t("Touch, slide to aim, lift to place")}</span>
+          )}
+          <button
+            className="cam-chip"
+            type="button"
+            onClick={undo}
+            disabled={!lineStart && !Object.keys(calibration.marks).length && !Object.keys(calibration.lines).length}
+          >
+            {t("Undo")}
+          </button>
+          <button className="cam-chip" type="button" onClick={() => go("setup")}>
+            {t("Back")}
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   return createPortal(
     <div
@@ -1125,6 +1218,7 @@ export function CaptureScreen({
           <span>
             {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
             {engine ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}` : ""}
+            {avgPrecise && preciseRef.current ? ` · Full ${preciseRef.current.delegate} ${avgPrecise} ms` : ""}
           </span>
         </div>
         {source === "camera" ? (
@@ -1158,15 +1252,36 @@ export function CaptureScreen({
         {recording ? <span className="rec-dot">{t("REC")}</span> : null}
       </header>
 
-      {guide.showChips ? (
-        <ul className="capture-chips" aria-label={t("Readiness")}>
-          {chips.map((chip) => (
-            <li key={chip.id} className={chip.ok == null ? "" : chip.ok ? "is-ok" : "is-bad"}>
-              {t(chip.label, chip.params)}
-            </li>
-          ))}
-        </ul>
+      {guide.showChips || coachLine || readout || (markbar && !markbarLow) ? (
+        <div className={`capture-hud${loupe ? " is-aiming" : ""}`}>
+          {markbar && !markbarLow ? markbar : null}
+          {coachLine ? (
+            <div className={`capture-coach tone-${coachLine.tone}`} role="status" aria-live="polite" key={coachLine.id}>
+              <span className="capture-coach-icon" aria-hidden="true">
+                {coachLine.tone === "good" ? "✓" : "!"}
+              </span>
+              <p>{t(coachLine.text, coachLine.params)}</p>
+            </div>
+          ) : null}
+          {guide.showChips || readout ? (
+            <div className="capture-hud-row">
+              {guide.showChips ? (
+                <ul className="capture-chips" aria-label={t("Readiness")}>
+                  {chips.map((chip) => (
+                    <li key={chip.id} className={chip.ok == null ? "" : chip.ok ? "is-ok" : "is-bad"}>
+                      {t(chip.label, chip.params)}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="capture-spacer" />
+              )}
+              {readout}
+            </div>
+          ) : null}
+        </div>
       ) : null}
+      {markbar && markbarLow ? markbar : null}
 
       {guide.showFpsHint ? (
         <div className="capture-banner is-soft capture-banner-action" role="status">
@@ -1174,19 +1289,6 @@ export function CaptureScreen({
           <button className="cam-text" type="button" onClick={() => setFpsDismissed(true)}>
             {t("Dismiss")}
           </button>
-        </div>
-      ) : null}
-
-      {showReadout && view && !guide.showOrientBlock ? (
-        <div className="capture-readout" aria-live="polite">
-          <b>{view.primary}</b>
-          {view.unit ? <i>{t(view.unit)}</i> : null}
-          <span>{t(view.caption, view.captionParams)}</span>
-          {view.gauge != null && stage === "running" ? (
-            <span className="capture-gauge" aria-hidden="true">
-              <span style={{ height: `${Math.round(clamp(view.gauge, 0, 1) * 100)}%` }} />
-            </span>
-          ) : null}
         </div>
       ) : null}
 
@@ -1259,70 +1361,17 @@ export function CaptureScreen({
       ) : null}
 
       {guide.showSetup ? (
-        <div className="capture-card capture-card-mini capture-setup">
-          <div className="capture-calibrate-head">
+        // Close is the × in the top bar, so this stays one line of text and one button.
+        <div className="capture-setupbar">
+          <div className="capture-setupbar-text">
             <p className="capture-card-kicker">{t("Set up")}</p>
-            <button className="cam-mini" type="button" onClick={onClose} aria-label={t("Close camera")}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M7 7l10 10M17 7L7 17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              </svg>
-            </button>
+            <p>{t(plan.placement)}</p>
+            {fileNote ? <p className="capture-warn">{fileNote}</p> : null}
+            {modelState === "failed" ? <p className="capture-warn">{t("The pose model did not load on this phone. Close and enter the result by hand.")}</p> : null}
           </div>
-          <p className="capture-card-title">{t(plan.placement)}</p>
-          {fileNote ? <p className="capture-warn">{fileNote}</p> : null}
-          {modelState === "failed" ? <p className="capture-warn">{t("The pose model did not load on this phone. Close and enter the result by hand.")}</p> : null}
-          <div className="capture-actions">
-            <button className="cam-text" type="button" onClick={onClose}>
-              {t("Close")}
-            </button>
-            <button className="cam-primary" type="button" onClick={() => void openSetup()}>
-              {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {guide.showCalibrate && promptStep ? (
-        <div className={`capture-card capture-card-mini capture-calibrate${cardTop ? " is-top" : ""}`}>
-          <div className="capture-calibrate-head">
-            <p className="capture-card-title capture-step-line">
-              <span className="capture-card-kicker">
-                {t("{n}/{total}", { n: stepIndex + 1, total: steps.length })}
-              </span>
-              {t(promptStep.prompt)}
-              {promptStep.kind === "line" ? ` · ${lineStart ? t("tap the far end") : t("tap the near end")}` : ""}
-            </p>
-            <button className="cam-mini" type="button" onClick={() => setCardTop((v) => !v)} aria-label={t("Move this card")}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M12 4v16M7 9l5-5 5 5M7 15l5 5 5-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-          </div>
-          {promptStep.kind === "mark" && promptStep.editable ? (
-            <label className="capture-value capture-value-mini">
-              <input
-                inputMode="decimal"
-                enterKeyHint="done"
-                value={values[promptStep.id] ?? ""}
-                onChange={(event) => setValues((current) => ({ ...current, [promptStep.id]: event.target.value }))}
-                aria-label={t("Reading at this mark")}
-              />
-              <span>{promptStep.unit ?? "cm"}</span>
-            </label>
-          ) : null}
-          <div className="capture-actions">
-            <button className="cam-text" type="button" onClick={() => go("setup")}>
-              {t("Back")}
-            </button>
-            <button
-              className="cam-text"
-              type="button"
-              onClick={undo}
-              disabled={!lineStart && !Object.keys(calibration.marks).length && !Object.keys(calibration.lines).length}
-            >
-              {t("Undo")}
-            </button>
-          </div>
+          <button className="cam-primary" type="button" onClick={() => void openSetup()}>
+            {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
+          </button>
         </div>
       ) : null}
 
@@ -1405,45 +1454,6 @@ export function CaptureScreen({
 }
 
 // ---------- helpers ----------
-
-/** Full model + mask on one frame, matched to the tracked athlete. */
-function preciseLook(engine: PoseEngine | null, video: HTMLVideoElement, tick: FrameTick, athlete: Pose | null): PreciseFrame | null {
-  if (!engine) return null;
-  const canvas = scratchCanvas(tick.width, tick.height);
-  const g = canvas.getContext("2d", { willReadFrequently: true });
-  if (!g) return null;
-  g.drawImage(video, 0, 0, tick.width, tick.height);
-  let result;
-  try {
-    result = engine.detect(canvas, tick.width, tick.height);
-  } catch {
-    return null;
-  }
-  let index = 0;
-  if (athlete && result.poses.length > 1) {
-    const c = poseCentre(athlete);
-    let best = Infinity;
-    result.poses.forEach((pose, i) => {
-      const d = dist(poseCentre(pose), c);
-      if (d < best) {
-        best = d;
-        index = i;
-      }
-    });
-  }
-  const rgba = g.getImageData(0, 0, tick.width, tick.height).data;
-  const grey = new Uint8ClampedArray(tick.width * tick.height);
-  for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
-  return { pose: result.poses[index] ?? null, mask: result.masks[index] ?? null, grey };
-}
-
-let scratch: HTMLCanvasElement | null = null;
-function scratchCanvas(w: number, h: number): HTMLCanvasElement {
-  if (!scratch) scratch = document.createElement("canvas");
-  if (scratch.width !== w) scratch.width = w;
-  if (scratch.height !== h) scratch.height = h;
-  return scratch;
-}
 
 let lumaCanvas: HTMLCanvasElement | null = null;
 /** Mean brightness 0..255 from a 32×18 copy of the frame. */

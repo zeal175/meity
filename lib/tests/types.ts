@@ -1,13 +1,14 @@
 import type { Validity } from "../types";
 import type { MotionSample } from "../vision/motion";
-import type { Pose, SegMask, Vec } from "../vision/types";
+import type { GreyPatch, Pose, Rect, SegMask, Vec } from "../vision/types";
 
 /** A high-precision look at one frame: full model, person mask, and the pixels. */
 export interface PreciseFrame {
   pose: Pose | null;
+  /** May cover only the part of the frame around the athlete (see SegMask.rect). */
   mask: SegMask | null;
-  /** Greyscale pixels of the frame (row-major, width × height of the frame). */
-  grey: Uint8ClampedArray | null;
+  /** Full-resolution grey pixels of the rectangle the analyzer asked for (preciseGrey), or null. */
+  grey: GreyPatch | null;
 }
 
 /** What every analyzer sees for each processed frame. Keypoints are in video pixels. */
@@ -68,6 +69,20 @@ export interface LiveView {
   gauge?: number | null;
   cue?: Cue | null;
   checks?: Check[];
+  /**
+   * The one thing to fix right now, in plain words, shown until it is fixed (unlike a cue, which
+   * flashes). Good tone when nothing is wrong.
+   */
+  coach?: Coach | null;
+}
+
+export interface Coach {
+  /** Stable id of the problem, for tests and to keep the message steady. */
+  id: string;
+  /** English text with `{name}` placeholders, translated on screen. */
+  text: string;
+  params?: Record<string, string | number>;
+  tone: "good" | "warn" | "bad";
 }
 
 export interface TestEvent {
@@ -109,6 +124,11 @@ export interface Analyzer {
   draw?(painter: Painter, t: number): void;
   /** Ask for a full-model + mask pass on the next frame (height, reach hold, landing). */
   needsPrecise?(t: number): boolean;
+  /**
+   * The rectangle of the frame whose grey pixels a precise look should include (height: around
+   * the head). Absent or null: no pixels, which keeps the precise look cheap.
+   */
+  preciseGrey?(): Rect | null;
   /** Frame-clock time of the decisive frame (landing, peak), for the evidence still. */
   keyFrameTime?(): number | null;
 }

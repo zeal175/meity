@@ -318,6 +318,35 @@ for (const stature of [152.3, 118]) {
   near(outcome, sim.expected, 0.6, `height ${stature}`);
 }
 
+// 12b. Height: a good stance says so before start, and the readings go on while the line says "hold still".
+{
+  const sim = simHeight({ statureCm: 150 });
+  const analyzer = createHeight({ calibration: sim.calibration });
+  const pipeline = new AthletePipeline(chooseLargest);
+  for (const step of sim.steps.filter((s) => s.t < sim.startT)) {
+    const tracked = pipeline.process(step.poses, step.t);
+    analyzer.push({ t: step.t, width: sim.width, height: sim.height, athlete: tracked.athlete, raw: tracked.raw, others: [], level: step.level ?? null });
+  }
+  const coach = analyzer.view(sim.startT).coach;
+  assert(coach?.id === "ready" && coach.tone === "good", `height: good stance before start should say ready, got ${coach?.id} (${analyzer.problem()})`);
+}
+
+// 12c–12f. Height stance mistakes: each is named on screen, and none gives a number.
+for (const [label, options, id, why] of [
+  // The simulated frame ends 5 cm below the floor line: -4.5 cm puts the heel landmarks ~11 cm out from the wall.
+  ["heels away from the wall", { heelCm: -4.5 }, "offWall", /away from the wall/],
+  ["heels raised", { heelCm: 9 }, "heelsUp", /off the floor/],
+  ["leaning", { leanPx: 40 }, "lean", /leaning/],
+  ["moving", { noisePx: 9 }, "moving", /kept moving/],
+] as const) {
+  const sim = simHeight({ statureCm: 150, ...options });
+  const analyzer = createHeight({ calibration: sim.calibration });
+  const outcome = simulate(analyzer, sim);
+  const coach = analyzer.view(sim.steps[sim.steps.length - 1].t).coach;
+  assert(coach?.id === id && coach.tone === "bad", `height, ${label}: coach should say ${id}, got ${coach?.id}`);
+  assert(outcome.validity === "recapture" && why.test(outcome.invalidReason ?? ""), `height, ${label}: expected a retake naming the problem, got ${outcome.validity}: ${outcome.invalidReason}`);
+}
+
 // 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold.
 {
   const sim = simSitReach({ holdCm: 34, mask: true });
