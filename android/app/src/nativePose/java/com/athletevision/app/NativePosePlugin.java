@@ -25,6 +25,7 @@ import android.view.TextureView;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import androidx.camera.core.AspectRatio;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
@@ -119,6 +120,8 @@ public class NativePosePlugin extends Plugin {
     /** Capacitor copies the web export, models included, to assets/public. */
     private static final String MODEL_DIR = "public/mediapipe/";
     private static final String CLIP_PREFIX = "av-native-clip-";
+    /** Same target as the WebView clip (lib/media.ts), so a clip costs the same to keep and upload. */
+    private static final int CLIP_VIDEO_BPS = 2_500_000;
     /** What the live model reads. It looks at a 256 px crop of the person, so more only costs copying. */
     private static final Size ANALYSIS_SIZE = new Size(640, 480);
     /** The preview only has to look sharp under the overlay. */
@@ -1016,11 +1019,18 @@ public class NativePosePlugin extends Plugin {
                     if (clipWanted) {
                         // Only when the attempt saves a clip: a third use case can cost analysis frames.
                         try {
+                            // SD 4:3 at the WebView clip's bitrate: HD with the default bitrate wrote
+                            // 50 MB per attempt on a Galaxy A36, against about 5 MB for the WebView.
                             QualitySelector quality = QualitySelector.fromOrderedList(
-                                Arrays.asList(Quality.HD, Quality.SD),
+                                Arrays.asList(Quality.SD, Quality.HD),
                                 FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
                             );
-                            VideoCapture<Recorder> capture = VideoCapture.withOutput(new Recorder.Builder().setQualitySelector(quality).build());
+                            Recorder recorder = new Recorder.Builder()
+                                .setQualitySelector(quality)
+                                .setAspectRatio(AspectRatio.RATIO_4_3)
+                                .setTargetVideoEncodingBitRate(CLIP_VIDEO_BPS)
+                                .build();
+                            VideoCapture<Recorder> capture = VideoCapture.withOutput(recorder);
                             capture.setTargetRotation(rotation);
                             camera = provider.bindToLifecycle(getActivity(), selector, preview, analysis, capture);
                             videoCapture = capture;

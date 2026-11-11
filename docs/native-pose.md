@@ -10,8 +10,9 @@ capture screen and is off by default. It is built only into debug APKs, and only
   switch steps through all three paths, and a delegate that fails to load leaves the switch on the
   error card. The WebView's engines are freed when the native camera starts. Nothing reached the
   network. See "Measurements" and "Network".
-- Still to come: the phone measurements. The emulator's camera is software, so its live timings
-  say nothing about phones.
+- Measured on a phone (Galaxy A36, mid-range, 11 Nov): Native CPU is the fastest path and the
+  screen stays smooth, but the lead is small during a recorded attempt. See "Phones". Still to
+  come: a budget phone, and a live athlete in front of the camera rather than a video on a screen.
 - **Not reachable from the session flow yet.** Since commit c0ac1eb (8 Nov),
   `app/assess/session/page.tsx` opens `CaptureScreen` for height only. Sit-ups go through
   `components/Recorder.tsx`, the older stack, which runs Full first and has its own rep counter.
@@ -102,8 +103,11 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
   or Lite IMAGE for one search square. While following, it runs the full frame on every third
   frame only, as the WebView path does. Each model sees the same pixels on both paths. The only
   difference is that a search starts one frame later.
-- **Clip.** CameraX `VideoCapture` (camera-video 1.4.2) is bound only when the screen saves clips,
-  so the measurement runs without it. It asks for HD, then SD. Audio is recorded once the
+- **Clip.** CameraX `VideoCapture` (camera-video 1.4.2) is bound only when the screen saves clips.
+  It asks for 4:3 SD, then HD, with a 2.5 Mbps target, the WebView clip's settings. On a Galaxy
+  A36 that gives a 640×480 H.264 clip with AAC sound, the same size as the WebView clip's. A
+  31.6 s clip came to 13 MB (3.1 Mbps video), against 6–7 MB from the WebView path for an attempt
+  of the same length. The default HD bitrate wrote about 50 MB. Audio is recorded once the
   microphone is allowed. If a LEGACY camera refuses three use cases at once, the session saves no
   clip rather than failing. The MP4 is written to the app cache and read into a `Blob` through
   Capacitor's file URL. Each new clip first deletes the ones earlier attempts left there.
@@ -194,6 +198,15 @@ connectivity check. The native uploader never tried to connect, so the pin itsel
 untested. On a phone, filter logcat by the app's pid. The pcap can't tell the app's traffic from
 Play services, which use the same host.
 
+Checked on a phone (Galaxy A36, 11 Nov), over about an hour and 18 native camera sessions.
+Logcat still held the last six sessions: the Java events are dropped as on the emulator, and
+there is no line about an upload or a failed pin. The per-app counters
+(`dumpsys netstats detail`) do show a little traffic: about 32 KB sent and 24 KB received, of
+which 28 KB and 17 KB carry one socket tag (0x4001804), plus one DNS lookup. The counters do not
+name the destination. MediaPipe's native library does tag a thread before its upload (it contains
+`setThreadStatsTag` and `HttpsURLConnection`), and the size is small enough to be failed
+handshakes, but that is an inference. Whether the pin held on the phone is still unconfirmed.
+
 A stronger option for a release build is to drop the `INTERNET` permission, if nothing else in the
 app needs the network. The WebView loads the app from Capacitor's local server, which is not a
 socket. This is untested.
@@ -215,9 +228,11 @@ socket. This is untested.
   "Status").
 - **Merge.** The CaptureScreen changes are kept small and grouped, because `new_reps_logic(yaseen)`
   also edits that file.
-- **Recommendation.** Ship the WebView path as it is. Move native into release builds only if
-  the measurements show at least 2× on a budget phone, and only after it survives a full test
-  session on two or three phones. In that case, filter ABIs to arm64-v8a and armeabi-v7a.
+- **Recommendation.** Ship the WebView path as it is for the submission. On a mid-range phone
+  native gives a smooth screen and 1.8× on the ready screen, but only 1.2× in a recorded attempt.
+  Move native into release builds only if a budget phone shows at least 2×, and only after it
+  survives a full test session on two or three phones. In that case, use Native CPU only, and
+  filter ABIs to arm64-v8a and armeabi-v7a.
 
 ## Measurements
 
@@ -261,6 +276,10 @@ page: the JS heap is 5.5 MB and array buffers 6.7 MB. The native path adds about
 app process, for the models and the camera and encoder buffers. These are x86 numbers, as a
 rough guide for 3 GB phones.
 
+On the Galaxy A36, app and renderer together on the ready screen: WebView GPU 770–790 MB, WebView
+CPU 790–800 MB, Native CPU 680–705 MB after other native runs and 760–950 MB right after a
+WebView run, Native GPU 1100–1150 MB.
+
 ### Debug builds log every frame
 
 Capacitor's `loggingBehavior` is not set in `capacitor.config.ts`, so it defaults to `"debug"`.
@@ -269,7 +288,9 @@ Debug builds then echo every plugin result into the WebView console, and from th
 on the main thread. The WebView path sends no per-frame events. Release builds don't log, but the
 native path exists only in debug builds for now. Before timing it, turn the echo off in DevTools
 with `Capacitor.isLoggingEnabled = false`. Or set `loggingBehavior: "none"` in the config, which
-also silences console output in logcat for the whole app.
+also silences console output in logcat for the whole app. On the Galaxy A36 the echo made no
+measurable difference: 77.5 ms on the ready screen with it on, about 80 ms with it off, and the
+page's frame rate did not change.
 
 ### Phones
 
@@ -287,12 +308,66 @@ How to measure:
    holds the last native clip: find its name with `adb shell run-as com.athletevision.app ls cache`,
    then copy it off with `adb exec-out run-as com.athletevision.app cat cache/<name> > clip.mp4`.
 
-| Phone (SoC, RAM, Android) | Path | Delegate | ms per frame | fps |
-|---|---|---|---|---|
-| | WebView | GPU | | |
-| | WebView | CPU | | |
-| | Native | CPU (XNNPACK) | | |
-| | Native | GPU | | |
+**Galaxy A36 5G, 11 Nov.** Snapdragon 6 Gen 3 (4×2.4 + 4×1.8 GHz), 7.5 GB, Android 16, WebView
+157, camera level LIMITED. A sit-up video played on a laptop screen in front of the phone. Both
+paths saw 640×480 frames with the athlete filling the view, so the closer look stayed idle
+(checked per frame on the native path). Capacitor's echo was off. Each path ran twice, in the
+order A B C D D C B A, after one warm-up run that is left out, and the table gives the mean of the
+two. "Attempt" is 25 s of a recorded attempt. "Page fps" is how often the page could draw.
+
+| Phone | Path | Delegate | Ready ms | Ready fps | Attempt ms | Attempt fps | Page fps | Main thread blocked |
+|---|---|---|---|---|---|---|---|---|
+| Galaxy A36 | WebView | GPU | 145 | 6.5 | 146 | 6.5 | 6 | 98% |
+| Galaxy A36 | WebView | CPU | 163 | 6 | 159 | 6 | 6 | 98% |
+| Galaxy A36 | Native | CPU (XNNPACK) | 80 | 12 | 125 | 8 | 58–60 | 0% |
+| Galaxy A36 | Native | GPU | 130 | 8 | 165 | 6.5 | 59–60 | 0% |
+
+- **Speed.** Native CPU is 1.8× faster than the WebView's best path on the ready screen, and 1.2×
+  faster in a recorded attempt (8 fps against 6.5). The phone warmed during the runs, from thermal
+  status 0 to 3, and the big cores were capped at 1.65–1.9 GHz by the end. A first round the same
+  morning, before the clip change, agreed, except that its first two WebView runs were slower
+  (199–434 ms) for reasons not found. Those two are left out.
+- **Screen.** On the WebView path the model runs on the page's main thread and blocks it 98% of
+  the time, so the page draws at about 6 fps. On the native path it holds 58–60 fps.
+- **Native GPU** is slower than Native CPU here and uses about 400 MB more.
+- **Opening the camera,** to a usable shutter: Native CPU about 1.0 s, WebView CPU 1.5–2.0 s,
+  Native GPU 2.2 s, WebView GPU 2.6 s.
+- **Not measured: counting accuracy.** The athlete in the video has the arms forward rather than
+  the hands behind the neck, so these attempts say nothing about the counter.
+
+What slows an attempt (Native CPU, two runs each, in the order nothing, video and sound, video,
+video, video and sound, nothing):
+
+| During the attempt | Attempt ms | fps | Clip |
+|---|---|---|---|
+| Nothing recording | 111 | 8.7 | none |
+| Video only | 111 | 8.7 | 12.3 MB |
+| Video and sound | 130 | 7.5 | 13.4 MB |
+
+- Recording video costs nothing measurable, and recording sound costs about 20 ms a frame.
+  CameraX's defaults gave AAC at 48 kHz stereo, 256 kbps. Its `Recorder` has no setting for the
+  sound's bitrate or channels.
+- An attempt costs about 30 ms a frame more than the ready screen (about 80 ms) even with nothing
+  recording. The model does the same work in both, one full-frame run per frame and no closer
+  look. The cause was not found.
+- The WebView path does not slow down in an attempt.
+- The clip itself: 640×480 H.264 plus AAC, about 27 fps on average. About 12% of the frame gaps
+  are one dropped frame, and two of 846 gaps were over 100 ms. CameraX shares one stream between
+  the preview and the recorder on this phone (`StreamSharing` in logcat).
+
+The same pictures through both paths on the phone (`window.__dev.parity()`, the nine frames
+above, second of two passes):
+
+| Clip | Mean keypoint gap (px) | Largest gap (px) | Largest visibility gap | WASM ms | Native ms |
+|---|---|---|---|---|---|
+| 4259001 | 0.008–0.016 | 0.055 | 0.0006 | 110–116 | 70–111 |
+| 5025762 | 0.006 | 0.017 | 0.0005 | 125–127 | 95–148 |
+| 8402078 | 0.007–0.112 | 3.498 | 0.0006 | 129–157 | 97–105 |
+
+Eight of the nine frames agree to under 0.06 px. On the ninth (8402078 at 7.5 s) only the right
+ankle differs, by 3.5 px, with visibility 0.94 on both paths. Each path repeats itself exactly from
+pass to pass, so the difference is stable rather than noise. It did not occur on the emulator, and
+its cause was not found. In sit-ups the ankle feeds only the "Knees bent" check, not the rep count.
 
 On the emulator, Native GPU fails to load ("OpenGL ES 3.1 or above is required"), because its
 GPU is SwiftShader. Its clips run at about 5 fps, with AMR-NB sound from its camcorder profile.
