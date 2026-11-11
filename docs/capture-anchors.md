@@ -34,6 +34,12 @@ work the same way.
 
 ### Guard during an attempt
 
+Start waits up to 2 s for the phone to be steady: under 0.2° of turn over 400 ms, the limit the
+"Phone steady" chip uses. A slow turn therefore does not carry into the attempt. The turn is
+measured from the reading in effect 400 ms earlier, not only from the readings inside those
+400 ms: the browser sends a reading only when an angle changes by 0.1° or more, and a busy page
+gets them late, so a slow turn can leave just one or two readings in the window.
+
 Once the attempt starts the marks are fixed. The attempt stops, and nothing is saved, if either:
 
 - the sensors show a turn of more than 0.4° from where the attempt began, held for 250 ms, or
@@ -78,8 +84,9 @@ likely to need changing after phone tests.
 | `minTexture` | 18 | Least corner strength for a mark to be found again by picture |
 | `minScore`, `minMargin` | 0.8, 0.1 | A match must be this good, and this much better than the next best |
 | `relockRadius` | 18 px | Search radius around the sensors' prediction |
-| `settleDeg`, `settleMs` | 0.3°, 400 ms | When the phone counts as settled |
-| `settleWaitMs` | 2 s | How long Start waits for the phone to settle |
+| `settleDeg`, `settleMs` | 0.3°, 400 ms | When the phone counts as settled, for the picture search |
+| `steadyDeg` | 0.2° (over 400 ms) | The "Phone steady" chip, and how still the phone must be for Start |
+| `settleWaitMs` | 2 s | How long Start waits for the phone to be steady |
 
 ## To measure on a phone
 

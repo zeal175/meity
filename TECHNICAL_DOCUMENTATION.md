@@ -78,7 +78,8 @@ and there is no server. Routes take query parameters so the export stays static:
     uses the original crop, so errors do not build up. The calibration changes only when the
     phone is settled and a mark has moved by more than half a video pixel, so the analyzer is
     not rebuilt during a turn.
-  - A start waits up to 2 s for the phone to settle after the last tap.
+  - A start waits up to 2 s for the phone to be steady after the last tap: under 0.2° of turn
+    over 400 ms, the limit the "Phone steady" chip uses.
   - **Guard.** During an attempt, a turn of more than 0.4° for 250 ms, or the textured marks
     and scene points shifting together by 2 px or more (on the 640 px working picture) in two
     looks 500 ms apart, calls `cancelRun`. Nothing is saved.

@@ -52,7 +52,7 @@ export const ANCHOR = {
   /** No sensor change above this over settleMs: the phone has come to rest. */
   settleDeg: 0.3,
   settleMs: 400,
-  /** Stricter limit for the "Phone steady" chip. */
+  /** Stricter limit for the "Phone steady" chip, and how still the phone must be for Start. */
   steadyDeg: 0.2,
   /** The phone must turn this far from where the attempt was armed, for this long, to stop it. */
   guardDeg: 0.4,
@@ -202,14 +202,23 @@ export class OrientationTrack {
     return nlerp(a.q, b.q, k);
   }
 
-  /** The most the phone has turned over the window ending at t, in degrees. */
+  /**
+   * The most the phone has turned over the window ending at t, in degrees. The reading in effect
+   * when the window began counts too: the browser sends a reading only when an angle changes by
+   * 0.1° or more, and a busy page gets them late, so during a slow turn the window may hold a
+   * single reading, and on its own that reading looks like a phone at rest.
+   */
   restless(t: number, windowMs: number): number {
     const s = this.samples;
     if (!s.length) return Infinity;
     const end = this.at(t);
     if (!end) return Infinity;
     let most = 0;
-    for (let i = s.length - 1; i >= 0 && t - s[i].t <= windowMs; i--) most = Math.max(most, quatAngleDeg(end, s[i].q));
+    for (let i = s.length - 1; i >= 0; i--) {
+      if (s[i].t > t) continue;
+      most = Math.max(most, quatAngleDeg(end, s[i].q));
+      if (t - s[i].t >= windowMs) break;
+    }
     return most;
   }
 }

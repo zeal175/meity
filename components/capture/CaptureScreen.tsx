@@ -782,6 +782,8 @@ export function CaptureScreen({
   const cancelRun = useCallback(
     (message = "") => {
       keeperRef.current?.disarm();
+      // Cancel during the announcement: end its wait now, or Start stays blocked until it runs out.
+      announceDoneRef.current?.();
       countdownRef.current?.cancel();
       countdownRef.current = null;
       silence();
@@ -1448,10 +1450,13 @@ export function CaptureScreen({
     const sleep = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
     await sleep(PRESS_SHAKE_MS);
     if (stageStateRef.current !== "ready") return false;
-    if (!keeper.settled(performance.now())) {
+    // The "Phone steady" chip's limit. The looser "settled" one let a slow turn through, and the
+    // guard then stopped the attempt a moment after it began.
+    const steady = () => keeper.steady(performance.now()) !== false;
+    if (!steady()) {
       setNotice(t("Hold the phone still…"));
       const deadline = performance.now() + ANCHOR.settleWaitMs;
-      while (!keeper.settled(performance.now()) && performance.now() < deadline) {
+      while (!steady() && performance.now() < deadline) {
         await sleep(50);
         if (stageStateRef.current !== "ready") return false;
       }
