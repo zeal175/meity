@@ -131,6 +131,8 @@ export interface Analyzer {
   preciseGrey?(): Rect | null;
   /** Frame-clock time of the decisive frame (landing, peak), for the evidence still. */
   keyFrameTime?(): number | null;
+  /** The athlete is set and the start can be given (tests whose clock starts at the first movement). */
+  readyForGo?(): boolean;
 }
 
 export function qualityLabel(score: number | null): QualityLabel {

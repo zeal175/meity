@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug builds with the native pose plugin. MediaPipe's native library uploads usage logs to
+  play.googleapis.com/log when a task closes, and has no switch to turn that off. The pin below is
+  32 zero bytes, which matches no real key, so the TLS handshake to these hosts fails before any
+  request is sent. Every other host keeps the platform defaults. The pose models load from assets.
+-->
+<network-security-config>
+    <domain-config>
+        <domain includeSubdomains="true">play.googleapis.com</domain>
+        <domain includeSubdomains="true">firebaselogging.googleapis.com</domain>
+        <domain includeSubdomains="true">firebaselogging-pa.googleapis.com</domain>
+        <domain includeSubdomains="true">odml.pa.googleapis.com</domain>
+        <pin-set>
+            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
+        </pin-set>
+    </domain-config>
+</network-security-config>

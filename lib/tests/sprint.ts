@@ -320,6 +320,9 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
     drainEvents() {
       return pending.splice(0, pending.length);
     },
+    readyForGo() {
+      return phase === "set";
+    },
     get finished() {
       return finished;
     },

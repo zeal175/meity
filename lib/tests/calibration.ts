@@ -1,3 +1,4 @@
+import type { StoredAnchor } from "../vision/anchor";
 import { makeLineScale, type LineScale } from "../vision/geometry";
 import type { Vec } from "../vision/types";
 
@@ -32,10 +33,54 @@ export interface Calibration {
   /** Frame size the taps were made on; a different size (phone rotated) invalidates them. */
   width: number;
   height: number;
+  /** Small crops of the picture at the marks, for finding them again (lib/vision/anchor.ts). */
+  anchors?: Record<string, StoredAnchor>;
 }
 
 export function emptyCalibration(width = 0, height = 0): Calibration {
   return { marks: {}, lines: {}, width, height };
+}
+
+/** The anchor name of a mark or of one end of a line. */
+export const markKey = (id: string) => `m:${id}`;
+export const lineKey = (id: string, end: "a" | "b") => `l:${id}:${end}`;
+
+/** The same marks moved to where `where` says they are now. A point it does not know stays put. */
+export function calibrationAt(cal: Calibration, where: (key: string) => Vec | null): Calibration {
+  const marks: Calibration["marks"] = {};
+  for (const [id, mark] of Object.entries(cal.marks)) marks[id] = { ...mark, ...(where(markKey(id)) ?? {}) };
+  const lines: Calibration["lines"] = {};
+  for (const [id, line] of Object.entries(cal.lines)) {
+    lines[id] = { a: where(lineKey(id, "a")) ?? line.a, b: where(lineKey(id, "b")) ?? line.b };
+  }
+  return { ...cal, marks, lines };
+}
+
+/** The calibration without the marks and lines these anchors belong to. */
+export function dropPoints(cal: Calibration, keys: string[]): Calibration {
+  const marks = { ...cal.marks };
+  const lines = { ...cal.lines };
+  for (const key of keys) {
+    const [kind, id] = key.split(":");
+    if (kind === "m") delete marks[id];
+    if (kind === "l") delete lines[id];
+  }
+  return { ...cal, marks, lines };
+}
+
+/** The furthest any point differs between two versions of the same calibration, in video pixels. */
+export function calibrationShift(a: Calibration, b: Calibration): number {
+  let most = 0;
+  const gap = (p: Vec, q: Vec) => {
+    most = Math.max(most, Math.hypot(p.x - q.x, p.y - q.y));
+  };
+  for (const [id, mark] of Object.entries(a.marks)) if (b.marks[id]) gap(mark, b.marks[id]);
+  for (const [id, line] of Object.entries(a.lines)) {
+    if (!b.lines[id]) continue;
+    gap(line.a, b.lines[id].a);
+    gap(line.b, b.lines[id].b);
+  }
+  return most;
 }
 
 export function isComplete(steps: CalibrationStep[], cal: Calibration): boolean {

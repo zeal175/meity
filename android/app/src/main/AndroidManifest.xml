@@ -12,6 +12,13 @@
     <!-- A short buzz for each counted or refused repetition. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Android 11+ hides the text-to-speech engine from apps that do not declare it: the spoken ready, go and stop. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />

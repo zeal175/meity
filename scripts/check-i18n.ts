@@ -38,6 +38,8 @@ const SKIP_FILES = new Set([
   "lib/native.ts",
   "lib/buildInfo.ts",
   "lib/auth.ts",
+  // Native pose plugin bridge: CSS and plugin option names, no UI text.
+  "lib/vision/nativePose.ts",
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",
@@ -153,7 +155,7 @@ function skippedContext(node: ts.Node): boolean {
   if (ts.isCallExpression(p)) {
     const callee = p.expression;
     const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
-    if (["Error", "require", "getItem", "setItem", "removeItem", "includes", "startsWith", "endsWith", "querySelector", "addEventListener", "removeEventListener", "getContext", "createElement", "isTypeSupported", "split", "join", "replace", "toLocaleDateString", "toLocaleString", "matchMedia", "log", "warn", "error", "fillText", "createObjectStore", "transaction", "objectStore", "open", "padStart", "registerPlugin"].includes(name)) {
+    if (["Error", "require", "getItem", "setItem", "removeItem", "includes", "startsWith", "endsWith", "querySelector", "addEventListener", "removeEventListener", "getContext", "getExtension", "createElement", "isTypeSupported", "split", "join", "replace", "toLocaleDateString", "toLocaleString", "matchMedia", "log", "warn", "error", "fillText", "createObjectStore", "transaction", "objectStore", "open", "padStart", "registerPlugin"].includes(name)) {
       // Error messages that the UI shows go through t(err.message); keep those.
       if (name !== "Error") return true;
     }

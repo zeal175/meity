@@ -4,7 +4,7 @@ import { createHeight } from "../lib/tests/height";
 import { createMedicineBall } from "../lib/tests/medball";
 import { createShuttle } from "../lib/tests/shuttle";
 import { createSitReach } from "../lib/tests/sitreach";
-import { chooseLyingPerson, createSitUps, lyingScore } from "../lib/tests/situps";
+import { chooseLyingPerson, createSitUps, lyingScore, SITUP_FIX } from "../lib/tests/situps";
 import { createSprint } from "../lib/tests/sprint";
 import type { Analyzer, Outcome } from "../lib/tests/types";
 import { createVerticalJump, fitApex } from "../lib/tests/vjump";
@@ -41,7 +41,14 @@ function run(
   frames: SimFrame[],
   goT: number,
   choose: (poses: Pose[]) => number,
-  opts: { partnerFirst?: boolean; dropEvery?: number; hideAthleteUntil?: number; hideAthleteAlways?: boolean } = {},
+  opts: {
+    partnerFirst?: boolean;
+    dropEvery?: number;
+    hideAthleteUntil?: number;
+    hideAthleteAlways?: boolean;
+    /** Called after each frame reaches the analyzer, e.g. to read what the screen shows. */
+    onFrame?: (t: number) => void;
+  } = {},
 ): Outcome {
   // Same tracker settings as the sit-up capture plan.
   const pipeline = new AthletePipeline(choose, {}, { prefer: lyingScore });
@@ -74,6 +81,7 @@ function run(
       others: tracked.others,
       athleteId: tracked.athleteId,
     });
+    opts.onFrame?.(frame.t);
   });
   return analyzer.finish(lastT);
 }
@@ -82,6 +90,20 @@ function sitUps(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {},
   const s = simulateSitUps(reps, sim);
   const outcome = run(createSitUps({ windowMs }), s.frames, s.goT, chooseLyingPerson, runOpts);
   return { outcome, sim: s };
+}
+
+/** Like sitUps, and also records what the live screen showed on every frame. */
+function sitUpsLive(reps: RepSpec[], sim: Parameters<typeof simulateSitUps>[1] = {}, windowMs = 45000) {
+  const s = simulateSitUps(reps, sim);
+  const analyzer = createSitUps({ windowMs });
+  const views: Array<{ t: number; caption: string; n: unknown; cue: string | null }> = [];
+  const outcome = run(analyzer, s.frames, s.goT, chooseLyingPerson, {
+    onFrame: (t) => {
+      const v = analyzer.view(t);
+      views.push({ t, caption: v.caption, n: v.captionParams?.n, cue: v.cue?.text ?? null });
+    },
+  });
+  return { outcome, views, sim: s };
 }
 
 const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: n }, () => ({ ...spec }));
@@ -138,6 +160,41 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
   assert(outcome.events.some((e) => e.label === "Elbows not back on the mat first"), "elbows-up foul reported");
 }
 
+// 7b. Elbows held up at the bottom of every sit-up, from the start position on: none count, the
+//     screen keeps the correction up and shows the not-counted tally.
+{
+  const { outcome, views } = sitUpsLive(good(20, { elbowsUpAtBottom: true }));
+  const labels = outcome.events.map((e) => e.label);
+  assert(outcome.validity === "valid" && outcome.value === 0, `elbows up at every bottom counts none, got ${outcome.validity} ${outcome.value} ${JSON.stringify(labels)}`);
+  assert(labels.length === 20 && labels.every((l) => l === "Elbows not back on the mat first"), `all 20 refused for the elbows, got ${JSON.stringify(labels)}`);
+  const fix = SITUP_FIX["Elbows not back on the mat first"];
+  assert(views.some((v) => v.cue === fix), "the correction stays on screen once the foul repeats");
+  assert(views.some((v) => v.caption === "{s} s left · {n} not counted" && v.n === 20), "the live caption shows the not-counted tally");
+}
+
+// 7c. The first sit-up is judged like the rest: elbows up in the start position, then clean ones.
+{
+  const { outcome } = sitUps([{ elbowsUpAtBottom: true }, ...good(3)]);
+  assert(outcome.value === 3, `first sit-up from raised elbows is not counted, got ${outcome.value} ${JSON.stringify(outcome.events.map((e) => e.label))}`);
+  assert(outcome.events[0]?.label === "Elbows not back on the mat first", `the first sit-up's foul is reported, got ${outcome.events[0]?.label}`);
+}
+
+// 7d. The correction stays up only after the same foul twice in a row; a counted sit-up clears it.
+{
+  const fix = SITUP_FIX["Elbows not back on the mat first"];
+  const once = sitUpsLive([...good(2), { elbowsUpAtBottom: true }, ...good(2)]);
+  assert(once.outcome.value === 4, `one lifted-elbow bottom drops one sit-up, got ${once.outcome.value}`);
+  assert(!once.views.some((v) => v.cue === fix), "a single foul does not leave a correction on screen");
+  assert(once.views.some((v) => v.caption === "{s} s left · {n} not counted" && v.n === 1), "one foul shows 1 not counted");
+  const twice = sitUpsLive([...good(1), { elbowsUpAtBottom: true }, { elbowsUpAtBottom: true }, ...good(2)], { tailMs: 2500 });
+  assert(twice.outcome.value === 3, `two lifted-elbow bottoms drop two sit-ups, got ${twice.outcome.value}`);
+  assert(twice.views.some((v) => v.cue === fix), "two fouls in a row leave the correction on screen");
+  const end = twice.views[twice.views.length - 1];
+  assert(end.cue == null, `a counted sit-up clears the correction, last cue ${end.cue}`);
+  const clean = sitUpsLive(good(5));
+  assert(clean.views.every((v) => v.caption !== "{s} s left · {n} not counted"), "clean sit-ups never show a not-counted tally");
+}
+
 // 8. Partner holding the feet, listed first by the model.
 {
   const { outcome } = sitUps(good(8), { partner: true, seed: 5 }, 45000, { partnerFirst: true });
@@ -167,6 +224,45 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
   for (const f of s.frames) frames.push({ t: t + f.t, pose: f.pose });
   const outcome = run(createSitUps({ windowMs: 45000 }), frames, 0, chooseLyingPerson);
   assert(outcome.value === 4, `a two-frame glitch is not a start position: expected 4, got ${outcome.value} ${JSON.stringify(outcome.events.map((e) => e.label))}`);
+}
+
+// 9c. Head-to-feet swaps while lying flat (MediaPipe does this to a supine athlete for a few
+//     frames at a time): they must not add sit-ups, fouls or lost-sight calls.
+{
+  const mirror = (pose: Pose): Pose => {
+    const hx = (pose.kp[23].x + pose.kp[24].x) / 2;
+    return { kp: pose.kp.map((p) => ({ ...p, x: 2 * hx - p.x })) };
+  };
+  // Pipeline: one swapped frame is dropped, the next real one is used; a lasting swap is accepted.
+  const lie = simulateSitUps(good(1), { fps: 30, seed: 2 });
+  const pipe = new AthletePipeline(chooseLyingPerson, {}, { prefer: lyingScore });
+  for (const f of lie.frames.slice(0, 20)) pipe.process([f.pose], f.t);
+  const swapped = pipe.process([mirror(lie.frames[20].pose)], lie.frames[20].t);
+  assert(swapped.athlete == null && swapped.athleteId != null, "a head-to-feet swap is dropped, not smoothed in");
+  const next = pipe.process([lie.frames[21].pose], lie.frames[21].t);
+  assert(next.athlete != null, "the real pose on the next frame is used");
+  let accepted = false;
+  for (const f of lie.frames.slice(22, 50)) if (pipe.process([mirror(f.pose)], f.t).athlete) accepted = true;
+  assert(accepted, "a swap lasting most of a second is taken as the real orientation");
+
+  // End to end: three swapped frames in the middle of every rest on the mat.
+  const s = simulateSitUps(good(8), { fps: 30, seed: 17 });
+  let streak = 0;
+  let flips = 0;
+  const frames = s.frames.map((f) => {
+    streak = f.t > s.goT && lyingScore(f.pose) > 0.97 ? streak + 1 : 0;
+    if (streak >= 4 && streak <= 6) {
+      flips += 1;
+      return { ...f, pose: mirror(f.pose) };
+    }
+    return f;
+  });
+  assert(flips >= 8 * 3, `swaps injected: ${flips}`);
+  const outcome = run(createSitUps({ windowMs: 45000 }), frames, s.goT, chooseLyingPerson);
+  assert(
+    outcome.value === 8 && outcome.events.every((e) => e.ok),
+    `swaps at the bottom: expected 8 clean sit-ups, got ${outcome.value} ${JSON.stringify(outcome.events.filter((e) => !e.ok).map((e) => e.label))}`,
+  );
 }
 
 // 8b. Real-video case: only the upright partner is found for the first seconds, so the tracker
@@ -272,11 +368,19 @@ const good = (n: number, spec: RepSpec = {}): RepSpec[] => Array.from({ length: 
 // ---------------------------------------------------------------- battery analyzers
 
 /** Runs a simulated capture the way the camera screen does: pipeline, precise frames on request. */
-function simulate(analyzer: Analyzer, sim: Sim, choose: (poses: Pose[]) => number = chooseLargest): Outcome {
+function simulate(
+  analyzer: Analyzer,
+  sim: Sim,
+  choose: (poses: Pose[]) => number = chooseLargest,
+  /** A slow phone: frames that arrive while the full model looks at one frame are lost. */
+  opts: { preciseCostMs?: number } = {},
+): Outcome {
   const pipeline = new AthletePipeline(choose);
   let started = false;
   let lastT = 0;
+  let busyUntil = -Infinity;
   for (const step of sim.steps) {
+    if (step.t < busyUntil) continue;
     if (!started && step.t >= sim.startT) {
       analyzer.start(sim.startT);
       started = true;
@@ -284,7 +388,9 @@ function simulate(analyzer: Analyzer, sim: Sim, choose: (poses: Pose[]) => numbe
     lastT = step.t;
     if (analyzer.finished) break;
     const tracked = step.poses.length ? pipeline.process(step.poses, step.t) : { athlete: null, raw: null, others: [], athleteId: null };
-    const precise = analyzer.needsPrecise?.(step.t) && step.precise ? step.precise() : null;
+    const wants = analyzer.needsPrecise?.(step.t) ?? false;
+    const precise = wants && step.precise ? step.precise() : null;
+    if (wants && opts.preciseCostMs) busyUntil = step.t + opts.preciseCostMs;
     analyzer.push({
       t: step.t,
       width: sim.width,
@@ -347,7 +453,8 @@ for (const [label, options, id, why] of [
   assert(outcome.validity === "recapture" && why.test(outcome.invalidReason ?? ""), `height, ${label}: expected a retake naming the problem, got ${outcome.validity}: ${outcome.invalidReason}`);
 }
 
-// 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold.
+// 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold,
+// webcam jitter, a slow phone, a slow full model, and a hold shorter than 2 s.
 {
   const sim = simSitReach({ holdCm: 34, mask: true });
   const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
@@ -369,12 +476,49 @@ for (const [label, options, id, why] of [
   );
 }
 {
+  // Real-video case: hands holding the feet. The mask runs on into the foot every time, so the
+  // fingertip is the hand-length guess: say so, with low confidence, instead of a firm number.
+  const sim = simSitReach({ holdCm: 32, mask: true, handsOnFeet: true });
+  const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
+  assert(Number(outcome.details.maskFrames) === 0 && Number(outcome.details.maskTries) >= 3, `mask tried and rejected: ${JSON.stringify(outcome.details)}`);
+  assert(outcome.quality === "low" && (outcome.confidence ?? 100) < 50, `hands on the feet should be low confidence, got ${outcome.quality} ${outcome.confidence}`);
+  assert(outcome.feedback.includes("could not be told apart from the feet"), `coach is told why: ${outcome.feedback}`);
+}
+{
   const sim = simSitReach({ holdCm: 30, creep: true });
   const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
   assert(outcome.validity === "recapture", `a steady creep has no 2 s hold, got ${outcome.validity} ${outcome.value}`);
 }
+// Each of these lost a real 2.6 s hold before the hold was timed instead of counted in frames.
+for (const [label, o, preciseCostMs] of [
+  // A hand held still on a webcam jitters by several pixels frame to frame.
+  ["webcam jitter", { noisePx: 8 }, 0],
+  // A slow phone delivers a few frames a second.
+  ["8 fps", { fps: 8, noisePx: 5 }, 0],
+  // The full model takes 300 ms per look, and the live frames behind it are lost.
+  ["slow full model", { mask: true, noisePx: 3 }, 300],
+] as const) {
+  for (const seed of [1, 2, 3]) {
+    const sim = simSitReach({ holdCm: 31, seed, ...o });
+    const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim, chooseLargest, { preciseCostMs });
+    assert(outcome.validity === "valid", `sit-reach ${label} seed ${seed}: ${outcome.validity} ${outcome.feedback}`);
+    near(outcome, 31, 1.2, `sit-reach ${label} seed ${seed}`);
+  }
+}
+{
+  // Held for 1.3 s and let go: the reach is shown, but it does not count.
+  const sim = simSitReach({ holdCm: 31, holdMs: 1300 });
+  const outcome = simulate(createSitReach({ calibration: sim.calibration, heightCm: 150 }), sim);
+  assert(
+    outcome.validity === "invalid" && outcome.invalidReason === "Furthest point not held for 2 seconds",
+    `a 1.3 s hold should not count, got ${outcome.validity} ${outcome.invalidReason}`,
+  );
+  near(outcome, 31, 1.2, "sit-reach short hold");
+  assert(outcome.feedback.startsWith("Reached 31") && outcome.feedback.includes("Hold the furthest point still for 2 seconds."), `short hold feedback: ${outcome.feedback}`);
+}
 
-// 17–20. Vertical jump: 60 fps, 30 fps with noise, a shuffle, heels up for the standing reach.
+// 17–20. Vertical jump: 60 fps, 30 fps with noise, a shuffle, heels up for the standing reach,
+// feet pointing at the camera, feet moved after the standing reach.
 {
   const samples = Array.from({ length: 25 }, (_, i) => {
     const t = i * 16.7;
@@ -406,6 +550,22 @@ for (const [label, options, id, why] of [
   const sim = simVerticalJump({ heelsUpReach: true });
   const outcome = simulate(createVerticalJump({ calibration: sim.calibration, heightCm: 150 }), sim);
   assert(outcome.validity === "recapture", `no standing reach with heels up, got ${outcome.validity} ${outcome.value}`);
+}
+{
+  // Feet pointing at the camera: the toe shows below the heel although the heels are down.
+  const sim = simVerticalJump({ feetToCamera: true });
+  const outcome = simulate(createVerticalJump({ calibration: sim.calibration, heightCm: 150 }), sim);
+  assert(outcome.validity === "valid", `feet towards the camera are not heels up, got ${outcome.validity} ${outcome.invalidReason}`);
+  near(outcome, sim.expected, 1.5, "vertical jump, feet towards the camera");
+}
+{
+  // The feet turn or move after the standing reach: the floor line is learned again.
+  const sim = simVerticalJump({ stanceShiftCm: 4 });
+  const outcome = simulate(createVerticalJump({ calibration: sim.calibration, heightCm: 150 }), sim);
+  assert(outcome.validity === "valid", `stance change before the jump: ${outcome.validity} ${outcome.invalidReason}`);
+  near(outcome, sim.expected, 1.5, "vertical jump after a stance change");
+  const flight = Number(outcome.details.flightHeightCm);
+  assert(Math.abs(flight - sim.flightCm) <= 2.5, `flight-time height after a stance change ${flight}, expected ${sim.flightCm}`);
 }
 
 // 21–24. Broad jump: mask heel, landmark heel, toes over the line, a hand down behind the heels.
@@ -449,7 +609,7 @@ for (const fps of [30, 60]) {
   assert(outcome.validity === "recapture", `no ball should ask for a retake, got ${outcome.validity} ${outcome.value}`);
 }
 
-// 28–31. Sprint: 60 fps, 30 fps, a fidget before the start, never still.
+// 28–31. Sprint: 60 fps, 30 fps, a fidget before the start, never still, a moving camera.
 {
   const sim = simSprint({});
   const outcome = simulate(createSprint({ calibration: sim.calibration }), sim);
@@ -470,6 +630,17 @@ for (const fps of [30, 60]) {
   const sim = simSprint({ neverStill: true });
   const outcome = simulate(createSprint({ calibration: sim.calibration }), sim);
   assert(outcome.validity === "recapture", `a runner never still cannot be timed from first movement, got ${outcome.validity} ${outcome.value}`);
+}
+{
+  // A hand-held phone: the whole picture moves, so nothing is ever still. Say so.
+  const sim = simSprint({ neverStill: true, cameraMoves: "always" });
+  const outcome = simulate(createSprint({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "recapture" && /camera moved/.test(outcome.invalidReason ?? ""), `a moving camera is named, got ${outcome.validity} ${outcome.invalidReason}`);
+}
+{
+  const sim = simSprint({ cameraMoves: "run" });
+  const outcome = simulate(createSprint({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "recapture" && /during the run/.test(outcome.invalidReason ?? ""), `a camera moving during the run voids the time, got ${outcome.validity} ${outcome.value}`);
 }
 
 // 32–34. Shuttle: clean run, a missed touch, a slow phone.

@@ -1,6 +1,7 @@
 "use client";
 
 import { nativeKeepAwake } from "../native";
+import { quatFromDeviceOrientation, type Quat } from "./anchor";
 
 /**
  * Phone tilt from the accelerometer, for the "phone level" check. Pitch is how far the camera
@@ -20,6 +21,11 @@ export interface Tilt {
 export const NO_TILT: Tilt = { available: false, pitch: 0, roll: 0, orientation: "portrait" };
 
 type PermissionApi = { requestPermission?: () => Promise<"granted" | "denied"> };
+
+/** True where motion sensors stay silent until the user has allowed them (iOS). */
+export function motionNeedsPermission(): boolean {
+  return typeof DeviceMotionEvent !== "undefined" && typeof (DeviceMotionEvent as unknown as PermissionApi).requestPermission === "function";
+}
 
 /** iOS asks for motion access, and only from a tap. Android resolves immediately. */
 export async function requestTiltPermission(): Promise<boolean> {
@@ -75,6 +81,62 @@ export function watchTilt(onTilt: (tilt: Tilt) => void): () => void {
     window.clearTimeout(timer);
     window.removeEventListener("devicemotion", handler);
   };
+}
+
+/** How far the picture is turned from the phone's natural position: 0, 90, 180 or 270. */
+export function screenAngle(): number {
+  const legacy = (window as Window & { orientation?: number }).orientation;
+  const angle = window.screen?.orientation?.angle ?? legacy ?? 0;
+  return (((Math.round(angle / 90) * 90) % 360) + 360) % 360;
+}
+
+/**
+ * How the phone is turned. A gyroscope is required: without one, phones report only rough angles
+ * with the heading stuck at zero, which `rotationRate` being empty gives away. Readings are in
+ * the same clock as camera frames. Returns a stop function.
+ */
+export function watchOrientation(onSample: (t: number, q: Quat) => void, onUsable: (usable: boolean) => void): () => void {
+  if (typeof window === "undefined" || typeof DeviceOrientationEvent === "undefined" || typeof DeviceMotionEvent === "undefined") {
+    onUsable(false);
+    return () => {};
+  }
+  let gyro = false;
+  let looks = 0;
+  let angles = false;
+  let reported = false;
+
+  const stopMotion = () => window.removeEventListener("devicemotion", onMotion);
+  const stop = () => {
+    stopMotion();
+    window.removeEventListener("deviceorientation", onOrientation);
+  };
+  const report = () => {
+    if (reported || !gyro || !angles) return;
+    reported = true;
+    onUsable(true);
+  };
+  function onMotion(event: DeviceMotionEvent) {
+    const rate = event.rotationRate;
+    looks += 1;
+    if (rate && rate.alpha != null && rate.beta != null && rate.gamma != null) {
+      gyro = true;
+      stopMotion();
+      report();
+    } else if (looks >= 5) {
+      stop();
+      onUsable(false);
+    }
+  }
+  function onOrientation(event: DeviceOrientationEvent) {
+    if (event.alpha == null || event.beta == null || event.gamma == null) return;
+    angles = true;
+    onSample(performance.now(), quatFromDeviceOrientation(event.alpha, event.beta, event.gamma));
+    report();
+  }
+
+  window.addEventListener("devicemotion", onMotion);
+  window.addEventListener("deviceorientation", onOrientation);
+  return stop;
 }
 
 /**

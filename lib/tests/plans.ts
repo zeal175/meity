@@ -32,6 +32,8 @@ export interface CapturePlan {
   calibration: CalibrationStep[];
   /** countdown: 3-2-1-GO starts the attempt. armed: the analyzer waits for the athlete to move. */
   start: "countdown" | "armed";
+  /** The phone says Ready, then Go, once the athlete is set (the handbook's start command). The clock still starts at the first movement. */
+  cue?: "ready-go";
   /** null: no pose model at all (the runner is too small at sprint distances; motion only). */
   pose: {
     numPoses: number;
@@ -56,9 +58,9 @@ export interface CapturePlan {
   /** Loads the full model + person mask during setup for still-frame reads (height, reach, landing). */
   precise?: boolean;
   /**
-   * Most of the time the full model may take (0–1). After a look that took N ms, the next one
-   * waits until the live model has had its share, so a slow phone still follows the attempt.
-   * Unset: no limit.
+   * Most of the time precise looks may take, so live tracking keeps the rest. Default a third.
+   * Height's reading is the precise look itself, so it gets half: a slow phone collects its
+   * readings sooner, each read the same way.
    */
   preciseShare?: number;
   /** Frames of history kept at low resolution so the decisive frame can be shown as evidence. */
@@ -75,9 +77,10 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     placement: "Phone level at about head height, 2–3 m from the wall, portrait.",
     setup: [
       "Put two tape marks on the wall at known heights, for example 100 cm and 200 cm, beside where the athlete stands.",
-      "Phone on a stand or held level at about head height, 2–3 m from the wall and square to it.",
+      "Phone on a stand or propped up, level at about head height, 2–3 m from the wall and square to it.",
       "Tap the two marks and correct their readings if needed.",
-      "Barefoot, heels, buttocks and upper back on the wall, looking straight ahead. Press start and stay still for a few seconds.",
+      "Barefoot, heels, buttocks and upper back on the wall, feet together, arms by the sides, palms facing the thighs, looking straight ahead.",
+      "Press start. The athlete stretches up without raising the heels, holds a full breath and stays still for a few seconds.",
     ],
     diagram: "height",
     calibration: [
@@ -92,6 +95,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
     cameraLongSide: 1280,
     maxMs: 22_000,
     precise: true,
+    preciseShare: 0.5,
     keyFrames: 20,
     keyFrameGapMs: 700,
     make: (ctx) => createHeight({ calibration: ctx.calibration }),
@@ -207,7 +211,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
       "Mark the start and finish lines 30 m apart, with a cone at each end of both lines.",
       "Phone on a stand, side-on to the middle of the track, about 20 m back, with both lines in view.",
       "Tap both ends of the start line, then both ends of the finish line.",
-      "One runner at a time. Press start, let the runner stand still behind the line, then say go.",
+      "One runner at a time. Press start and let the runner stand still behind the line. The phone says Ready, then Go: give the start on Go.",
     ],
     diagram: "sprint",
     calibration: [
@@ -215,6 +219,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
       { id: "finish", kind: "line", prompt: "Tap the finish line", tag: "Finish" },
     ],
     start: "armed",
+    cue: "ready-go",
     pose: null,
     motion: true,
     level: false,
@@ -232,6 +237,7 @@ const PLANS: Partial<Record<TestCode, CapturePlan>> = {
       "Phone on a stand side-on to the middle of the lane, with both lines and some space beyond them in view.",
       "Tap both ends of the start line, then both ends of the far line.",
       "Athlete behind the start line. Press start: the run begins on GO.",
+      "If two athletes run together, the camera times the one nearest the phone. Time the other with a stopwatch and enter it by hand under their own name.",
     ],
     diagram: "shuttle",
     calibration: [

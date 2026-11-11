@@ -1159,4 +1159,71 @@ export const TA: Record<string, string> = {
   "Nothing was queued to sync.": "ஒத்திசைக்க வரிசையில் எதுவும் இல்லை.",
   "Synced on device (no upload)": "சாதனத்தில் ஒத்திசைவு (பதிவேற்றம் இல்லை)",
   Queued: "வரிசையில்",
+
+  // ---------- Session page ----------
+  "Attempt and media saved on this phone.": "முயற்சியும் மீடியாவும் இந்தத் தொலைபேசியில் சேமிக்கப்பட்டன.",
+  "Nothing was uploaded.": "எதுவும் பதிவேற்றப்படவில்லை.",
+  "Attempt saved on this device.": "முயற்சி இந்தச் சாதனத்தில் சேமிக்கப்பட்டது.",
+  "Could not save the local media: {why}": "உள்ளூர் மீடியாவைச் சேமிக்க முடியவில்லை: {why}",
+  "Could not save the local media on this phone.": "இந்தத் தொலைபேசியில் உள்ளூர் மீடியாவைச் சேமிக்க முடியவில்லை.",
+  "Camera setup": "கேமரா அமைப்பு",
+  "Standing reach (cm)": "நின்ற நிலை எட்டல் (செ.மீ.)",
+  "Jump reach (cm)": "தாவல் எட்டல் (செ.மீ.)",
+  "Score: {n} cm": "மதிப்பெண்: {n} செ.மீ.",
+  "Next athlete": "அடுத்த விளையாட்டு வீரர்",
+  "Every athlete with consent has a result for this test.":
+    "ஒப்புதல் உள்ள ஒவ்வொரு விளையாட்டு வீரருக்கும் இந்தச் சோதனைக்கான முடிவு உள்ளது.",
+
+  // ---------- Marks that stay in place, spoken prompts, repeat attempts ----------
+  "The phone moved during the attempt.": "முயற்சியின்போது தொலைபேசி நகர்ந்தது.",
+  "Check the marks and start again.": "குறிகளைச் சரிபார்த்து மீண்டும் தொடங்கவும்.",
+  "Phone moved": "தொலைபேசி நகர்ந்தது",
+  "A mark could not be found after the phone moved.": "தொலைபேசி நகர்ந்த பிறகு ஒரு குறியைக் கண்டுபிடிக்க முடியவில்லை.",
+  "Tap it again.": "அதை மீண்டும் தட்டவும்.",
+  "The picture has changed since these marks were saved.": "இந்தக் குறிகள் சேமிக்கப்பட்டதிலிருந்து படம் மாறியுள்ளது.",
+  "Mark the setup again.": "அமைப்பை மீண்டும் குறிக்கவும்.",
+  "Hold the phone still…": "தொலைபேசியை அசையாமல் பிடிக்கவும்…",
+  Ready: "தயார்",
+  Go: "போ",
+  "Attempt {n} of {total}": "முயற்சி {n} / {total}",
+  "Best {value}": "சிறந்தது {value}",
+  "These marks were saved earlier and cannot be checked against the picture.":
+    "இந்தக் குறிகள் முன்பே சேமிக்கப்பட்டவை; படத்துடன் சரிபார்க்க முடியாது.",
+  "Keep them only if the phone has not moved.": "தொலைபேசி நகரவில்லை என்றால் மட்டுமே அவற்றை வைத்திருக்கவும்.",
+  "Mark again": "மீண்டும் குறிக்கவும்",
+  "Keep marks": "குறிகளை வைத்திரு",
+
+  // ---------- Handbook setup and hand entry ----------
+  "Side view from about 1 m up and 2 m away, landscape.":
+    "சுமார் 1 மீ உயரத்திலிருந்தும் 2 மீ தொலைவிலிருந்தும் பக்கவாட்டுக் காட்சி, கிடைமட்டமாக.",
+  "You tap two tape readings once.": "டேப்பின் இரண்டு அளவீடுகளை ஒருமுறை தட்டுகிறீர்கள்.",
+  "The app reads the fingertips along the tape and keeps the furthest point held steady for 2 seconds with the knee straight.":
+    "செயலி டேப்பின் வழியே விரல் நுனிகளைப் படித்து, முழங்கால் நேராக இருக்கும்போது 2 வினாடிகள் நிலையாகப் பிடிக்கப்பட்ட மிகத் தொலைவான புள்ளியை எடுக்கிறது.",
+  "One phone, side-on, both lines in view, landscape.": "ஒரு தொலைபேசி, பக்கவாட்டில், இரு கோடுகளும் தெரியும்படி, கிடைமட்டமாக.",
+  "You tap the two lines.": "இரண்டு கோடுகளையும் தட்டுகிறீர்கள்.",
+  "The app times from GO, checks a hand touch at each turn, and stops when the torso crosses the start line on the fourth leg.":
+    "செயலி GO முதல் நேரம் கணக்கிடுகிறது, ஒவ்வொரு திருப்பத்திலும் கை தொடுவதைச் சரிபார்க்கிறது, நான்காவது சுற்றில் உடல் தொடக்கக் கோட்டைக் கடக்கும்போது நிற்கிறது.",
+  "When two athletes run together it times the one nearest the phone; time the other with a stopwatch and enter it by hand.":
+    "இருவர் சேர்ந்து ஓடும்போது தொலைபேசிக்கு அருகில் உள்ளவரின் நேரத்தைக் கணக்கிடுகிறது; மற்றவரின் நேரத்தை ஸ்டாப்வாட்சில் எடுத்துக் கையால் உள்ளிடவும்.",
+  "Coach timer: start on the signal, tap each lap, and the clock stops on the last lap.":
+    "பயிற்சியாளர் டைமர்: சைகையில் தொடங்கி, ஒவ்வொரு சுற்றிலும் தட்டவும்; கடைசிச் சுற்றில் கடிகாரம் நிற்கும்.",
+  "Enter both reaches in centimetres.": "இரண்டு எட்டல்களையும் சென்டிமீட்டரில் உள்ளிடவும்.",
+  "The jump reach must be higher than the standing reach.": "தாவல் எட்டல் நின்ற நிலை எட்டலை விட உயரமாக இருக்க வேண்டும்.",
+  "Check the two reaches: the jump is too high to be right.":
+    "இரண்டு எட்டல்களையும் சரிபார்க்கவும்: தாவல் சரியாக இருக்க முடியாத அளவு உயரமாக உள்ளது.",
+  "Phone on a stand or propped up, level at about head height, 2–3 m from the wall and square to it.":
+    "தொலைபேசியை ஸ்டாண்டில் அல்லது சாய்த்து வைத்து, தலை உயரத்தில் சமமாக, சுவரிலிருந்து 2–3 மீ தொலைவில் நேராக வைக்கவும்.",
+  "Barefoot, heels, buttocks and upper back on the wall, feet together, arms by the sides, palms facing the thighs, looking straight ahead.":
+    "வெறுங்காலுடன், குதிகால், பிட்டம், மேல் முதுகு சுவரில் படும்படி, பாதங்கள் சேர்த்து, கைகள் பக்கவாட்டில், உள்ளங்கைகள் தொடைகளை நோக்கி, நேராகப் பார்த்தபடி.",
+  "Press start.": "தொடங்கு என்பதை அழுத்தவும்.",
+  "The athlete stretches up without raising the heels, holds a full breath and stays still for a few seconds.":
+    "விளையாட்டு வீரர் குதிகால்களை உயர்த்தாமல் மேலே நீட்டி, முழு மூச்சை அடக்கி, சில வினாடிகள் அசையாமல் இருக்க வேண்டும்.",
+  "One runner at a time.": "ஒரு நேரத்தில் ஒரு ஓட்டக்காரர்.",
+  "Press start and let the runner stand still behind the line.": "தொடங்கு என்பதை அழுத்தி, ஓட்டக்காரரைக் கோட்டின் பின்னால் அசையாமல் நிற்க விடவும்.",
+  "The phone says Ready, then Go: give the start on Go.":
+    "தொலைபேசி “தயார்”, பிறகு “போ” என்று சொல்லும்: “போ” என்றதும் தொடக்கச் சைகை கொடுக்கவும்.",
+  "If two athletes run together, the camera times the one nearest the phone.":
+    "இருவர் சேர்ந்து ஓடினால், தொலைபேசிக்கு அருகில் உள்ளவரின் நேரத்தைக் கேமரா கணக்கிடும்.",
+  "Time the other with a stopwatch and enter it by hand under their own name.":
+    "மற்றவரின் நேரத்தை ஸ்டாப்வாட்சில் எடுத்து, அவருடைய பெயரிலேயே கையால் உள்ளிடவும்.",
 };

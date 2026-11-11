@@ -21,13 +21,18 @@ Where the two disagree, the handbook is followed:
 
 | Requirement | Where | Status |
 |---|---|---|
-| All 10 tests digitised, in handbook order | `lib/domain.ts` `PROTOCOLS`, `lib/tests/`, `components/capture/` | Implemented |
+| All 10 tests digitised, in handbook order | `lib/domain.ts` `PROTOCOLS`, `lib/tests/`, `components/capture/`. The seven filmed tests share `CaptureScreen`, and the 800 m uses the lap timer. | Implemented |
 | Fully offline on basic Android phones | Local MediaPipe assets (`lib/vision/runtime.ts`, `scripts/sync-mediapipe.mjs`). Lite model live, Full only for still reads. CPU delegate on low-end phones. | Implemented. Airplane-mode run on a phone pending (see `docs/mobile-build.md`). |
 | Height within ±1 cm | `lib/tests/height.ts`: wall marks, person mask, median of about 20 frames, parallax correction | Synthetic only (±0.6 cm) |
 | Jumps within ±2 cm | `lib/tests/vjump.ts`, `lib/tests/bjump.ts` | Synthetic only. Vertical jump ±1.5 cm at 60 fps and ±2 cm at 30 fps. Broad jump ±2 cm from the mask. |
-| Sit-up accuracy ≥ 95% | `lib/tests/situps.ts`, with the handbook's three fouls and partner rejection | Synthetic only (exact in 10 scenarios) |
+| Sit-up accuracy ≥ 95% | `lib/tests/situps.ts`, with the handbook's three fouls and partner rejection, counted at the elbow–knee touch | Synthetic only (exact in every scenario) |
 | Shuttle touch detection ≥ 95% | `lib/tests/shuttle.ts`: hand-touch rule per turn, 4 splits, invalid on a missed touch | Synthetic only (3 of 3 touches, missed touch caught) |
-| Run timing within ±1 s | `lib/tests/sprint.ts` (±0.03 s synthetic). `EnduranceTimer.tsx` GPS with accuracy and speed filters, plus the lap timer. | Synthetic only, GPS untested in the field |
+| Run timing within ±1 s | `lib/tests/sprint.ts` (±0.03 s synthetic), with the handbook's Ready and Go and a retake when the camera moves. `EnduranceTimer.tsx` lap timer for the 800 m, as the handbook's stopwatch (its GPS mode is hidden on this test). | Synthetic only for the 30 m. The lap timer is the coach's own timing. |
+| Marks stay in place when the phone turns, and an attempt stops if the phone moves | `lib/vision/anchor.ts` (rotation mapping, picture search, guard), `components/capture/markKeeper.ts`, `watchOrientation` in `lib/vision/sensors.ts` | Synthetic only (`scripts/check-anchor.ts`). Drift and guard limits to be measured on a phone. |
+| Hand entry on every test, labelled Manual | `app/assess/session/page.tsx`; vertical jump takes both reaches (`parseReachPair` in `lib/domain.ts`) | Implemented |
+| Spoken start commands | `lib/vision/speech.ts`; `prepareVoice` and `speak` in `StationPlugin.java` (Android text-to-speech, installed voices only) | Implemented. A Hindi voice depends on the phone. |
+| Start from a volume key or Bluetooth remote | `dispatchKeyEvent` in `MainActivity.java`, `captureKeys` in `StationPlugin.java`, `watchCaptureKeys` in `lib/native.ts` | Implemented, untested with a real remote |
+| Heat and battery warnings | `deviceHealth` in `StationPlugin.java` | Implemented. Heat needs Android 10 or later. |
 | Best of N chosen automatically | `pickBest` in `lib/domain.ts`, `resultIndex` in `lib/norms.ts` | Implemented |
 | 500+ sessions on the device | IndexedDB record (`lib/db-store.ts`, `lib/store.tsx`), clips in a separate IndexedDB store | Implemented |
 | Tamil and English | `lib/i18n/` with about 750 strings, run-time templates, coverage check `scripts/check-i18n.ts` | Implemented |

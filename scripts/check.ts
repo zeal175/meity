@@ -9,13 +9,13 @@ import { cameraConstraints, classifyDevice, motionThreshold, poseBudget, summari
 import {
   ageGroup,
   ageYears,
-  allowsManualEntry,
   bodyMassIndex,
   formatMeasurement,
   formatResult,
   getProtocol,
   isMinor,
   parseMeasurement,
+  parseReachPair,
   pickBest,
   resolveVariant,
   scoringLabel,
@@ -24,6 +24,9 @@ import { translate } from "../lib/i18n";
 import { bandFor, midParentalHeight, nextTest, percentileRank, resultIndex, standingFor } from "../lib/norms";
 import { loadSample } from "../lib/sample";
 import { athleteSummary, attemptsFor, canCapture, consentFor } from "../lib/select";
+import { DELEGATE_KEY, DelegateProbe, forgetDelegate, median, PROBE, recallDelegate, rememberDelegate } from "../lib/vision/speed";
+import type { PoseEngine } from "../lib/vision/runtime";
+import { FAILS_TO_REPLACE, LiveEngine, type EngineSource } from "../components/capture/liveEngine";
 import {
   emptyDb,
   type Assessment,
@@ -77,8 +80,13 @@ assert(parseMeasurement("3:75", P("endurance")) === null, "800 m rejects 75 seco
 assert(parseMeasurement("4,94", P("medicine-ball")) === 4.94, "A decimal comma is read");
 assert(formatMeasurement(192.5, P("endurance")) === "3:12.5", "800 m shows m:ss.s");
 assert(scoringLabel(P("sprint-30")) === "2 trials, fastest counts", "Sprint scoring label");
-assert(!allowsManualEntry("sit-reach") && !allowsManualEntry("shuttle"), "Reach and shuttle rely on the app's own reading");
-assert(allowsManualEntry("medicine-ball") && allowsManualEntry("broad-jump"), "Throw and jump allow a tape fallback");
+{
+  const pair = parseReachPair("182", "225.4");
+  assert("value" in pair && pair.value === 43 && pair.standingCm === 182 && pair.jumpCm === 225.4, "Vertical jump by hand is jump reach minus standing reach");
+  assert("error" in parseReachPair("182", ""), "Vertical jump by hand needs both reaches");
+  assert("error" in parseReachPair("225", "182"), "A jump reach below the standing reach is refused");
+  assert("error" in parseReachPair("100", "300"), "A 2 m jump is refused");
+}
 
 // ---------- BMI ----------
 assert(bodyMassIndex(170, 68) === 23.5, "BMI uses height and weight");
@@ -213,6 +221,159 @@ const healthy = summarizePosePerf(
 );
 assert(!healthy.tooSlow && healthy.fps >= 8, "A steady 12-ish pose rate is accepted");
 
+// ---------- delegate timing (GPU or CPU, whichever is faster on the phone) ----------
+{
+  type Step = ReturnType<DelegateProbe["record"]>;
+  /** Feeds `n` detections that each took `ms` and found `people`; returns the last step. */
+  const feed = (probe: DelegateProbe, delegate: "GPU" | "CPU", ms: number, n: number, people = 1): Step => {
+    let step: Step = { kind: "measure" };
+    for (let i = 0; i < n && step.kind === "measure"; i++) step = probe.record(delegate, ms, people);
+    return step;
+  };
+  const perDelegate = PROBE.skip + PROBE.samples;
+
+  const fast = new DelegateProbe("GPU");
+  const fastStep = feed(fast, "GPU", 14, perDelegate);
+  assert(fastStep.kind === "done" && fastStep.delegate === "GPU" && fastStep.remember, "A fast GPU is kept without loading the CPU model");
+
+  const slowGpu = new DelegateProbe("GPU");
+  const trial = feed(slowGpu, "GPU", 48, perDelegate);
+  assert(trial.kind === "switch" && trial.to === "CPU", "A slow GPU makes the phone try the CPU");
+  assert(feed(slowGpu, "GPU", 5, 30).kind === "measure", "Frames from the engine being replaced are not counted");
+  const cpuWins = feed(slowGpu, "CPU", 30, perDelegate);
+  assert(cpuWins.kind === "done" && cpuWins.delegate === "CPU" && cpuWins.remember, "A clearly faster CPU replaces the GPU");
+  assert(cpuWins.kind === "done" && cpuWins.ms.GPU === 48 && cpuWins.ms.CPU === 30, "Both timings are kept with the answer");
+
+  const close = new DelegateProbe("GPU");
+  feed(close, "GPU", 40, perDelegate);
+  const tie = feed(close, "CPU", 37, perDelegate);
+  assert(tie.kind === "done" && tie.delegate === "GPU", "A CPU less than 15% faster is a tie and the GPU stays");
+
+  const lowFirst = new DelegateProbe("CPU");
+  const tryGpu = feed(lowFirst, "CPU", 70, perDelegate);
+  assert(tryGpu.kind === "switch" && tryGpu.to === "GPU", "A slow CPU guess (low-end class) still tries the GPU");
+  const gpuWins = feed(lowFirst, "GPU", 35, perDelegate);
+  assert(gpuWins.kind === "done" && gpuWins.delegate === "GPU", "A budget phone with a usable GPU ends up on it");
+
+  const noGpu = new DelegateProbe("CPU");
+  feed(noGpu, "CPU", 70, perDelegate);
+  const fallback = noGpu.unavailable("GPU");
+  assert(fallback.kind === "done" && fallback.delegate === "CPU" && !fallback.remember, "No GPU on the phone: the CPU is used, and timed again next time");
+
+  const empty = new DelegateProbe("GPU");
+  const skipped = feed(empty, "GPU", 3, PROBE.skip + 40, 0);
+  assert(skipped.kind === "measure", "Frames with nobody in view do not count as timings");
+  const away = feed(empty, "GPU", 3, PROBE.maxFrames, 0);
+  assert(away.kind === "switch" && away.to === "CPU", "After a long wait with nobody in view, the other delegate is tried");
+  const cpuSeen = feed(empty, "CPU", 40, perDelegate);
+  assert(cpuSeen.kind === "switch" && cpuSeen.to === "GPU", "Once somebody is in view, the first delegate is timed again");
+  const retimed = feed(empty, "GPU", 20, perDelegate);
+  assert(retimed.kind === "done" && retimed.delegate === "GPU" && retimed.remember, "The retimed delegate is compared fairly");
+
+  const store = new Map<string, string>();
+  const kv = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
+  };
+  const ua = "Mozilla/5.0 (Linux; Android 12; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
+  assert(recallDelegate(ua, kv) === null, "Nothing is remembered before the first timing");
+  rememberDelegate(ua, "CPU", { GPU: 48, CPU: 30 }, kv);
+  assert(recallDelegate(ua, kv) === "CPU", "The answer is remembered on the phone");
+  assert(recallDelegate(ua.replace("131.0", "132.0"), kv) === null, "A WebView update times the phone again");
+  store.set(DELEGATE_KEY, "{not json");
+  assert(recallDelegate(ua, kv) === null, "A damaged record is ignored");
+  forgetDelegate(kv);
+  assert(store.size === 0 && median([3, 1, 2]) === 2 && median([4, 1, 3, 2]) === 2.5, "Forgetting and medians");
+}
+
+// ---------- live engine swaps (stand-in engines) ----------
+const liveEngineChecks = (async () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const world = (broken: Array<"GPU" | "CPU"> = []) => {
+    const closed: string[] = [];
+    const kv = new Map<string, string>();
+    const engine = (delegate: "GPU" | "CPU"): PoseEngine => ({
+      model: "lite",
+      mode: "VIDEO",
+      delegate,
+      detect: () => ({ poses: [], masks: [], inferenceMs: 0 }),
+      close: () => void closed.push(delegate),
+    });
+    const source: EngineSource = {
+      get: (options) => {
+        assert(options.strict && options.delegate, "Live engines are made for one delegate only");
+        return broken.includes(options.delegate!) ? Promise.reject(new Error("no GL")) : Promise.resolve(engine(options.delegate!));
+      },
+      release: (e) => e.close(),
+      store: { getItem: (k) => kv.get(k) ?? null, setItem: (k, v) => void kv.set(k, v), removeItem: (k) => void kv.delete(k) },
+    };
+    const seen = { engines: [] as string[], decided: [] as string[], failed: 0 };
+    const hooks = {
+      onEngine: (e: PoseEngine) => void seen.engines.push(e.delegate),
+      onDecided: (d: string) => void seen.decided.push(d),
+      onFailed: () => void (seen.failed += 1),
+    };
+    return { closed, kv, source, seen, hooks };
+  };
+  const options = () => ({ model: "lite" as const, mode: "VIDEO" as const, numPoses: 1 });
+  const n = PROBE.skip + PROBE.samples;
+
+  {
+    const w = world();
+    const live = new LiveEngine(options, "GPU", w.hooks, { ua: "phone", source: w.source });
+    await live.start();
+    for (let i = 0; i < n; i++) live.report(48, 1, false);
+    await settle();
+    live.report(48, 1, true);
+    assert(live.engine?.delegate === "GPU", "The faster-looking engine is not swapped in during an attempt");
+    live.report(48, 1, false);
+    assert(live.engine?.delegate === "CPU" && live.timing, "Between attempts the other delegate is swapped in and timed");
+    for (let i = 0; i < n; i++) live.report(30, 1, false);
+    assert(!live.timing && w.seen.decided.join() === "CPU", "The faster CPU is chosen and the other engines are told");
+    assert(w.closed.join() === "GPU", "The slower engine is freed");
+    assert(recallDelegate("phone", w.source.store) === "CPU", "The answer is remembered for this phone");
+  }
+  {
+    const w = world();
+    rememberDelegate("phone", "GPU", { GPU: 12 }, w.source.store);
+    const live = new LiveEngine(options, "CPU", w.hooks, { ua: "phone", source: w.source });
+    await live.start();
+    assert(live.engine?.delegate === "GPU" && !live.timing, "A remembered answer is used without timing again");
+    for (let i = 0; i < FAILS_TO_REPLACE; i++) live.failed();
+    assert(live.engine === null && w.closed.join() === "GPU", "An engine that keeps throwing is dropped");
+    await settle();
+    assert(live.engine?.delegate === "CPU" && w.seen.decided.join() === "CPU", "The other delegate takes over at once, even mid-attempt");
+  }
+  {
+    const w = world(["GPU"]);
+    const live = new LiveEngine(options, "GPU", w.hooks, { ua: "phone", source: w.source });
+    await live.start();
+    assert(live.engine?.delegate === "CPU" && live.timing, "No GPU: the CPU engine starts, and the phone is still timed");
+    for (let i = 0; i < n; i++) live.report(70, 1, false);
+    await settle();
+    assert(live.engine?.delegate === "CPU" && !live.timing && w.seen.decided.join() === "CPU", "Trying a GPU that does not load ends on the CPU");
+    assert(recallDelegate("phone", w.source.store) === null, "That answer is not remembered (it rests on one delegate)");
+  }
+  {
+    const w = world(["GPU", "CPU"]);
+    const live = new LiveEngine(options, "GPU", w.hooks, { ua: "phone", source: w.source });
+    let threw = false;
+    await live.start().catch(() => (threw = true));
+    assert(threw && live.engine === null, "With neither delegate the start fails, so the screen says the model did not load");
+  }
+  {
+    const w = world();
+    const live = new LiveEngine(options, "GPU", w.hooks, { ua: "phone", source: w.source });
+    await live.start();
+    for (let i = 0; i < n; i++) live.report(48, 1, false);
+    await settle();
+    live.report(48, 1, false);
+    live.close();
+    assert(w.closed.join() === "GPU", "Leaving mid-timing frees the spare engine and keeps the one in use");
+  }
+})();
+
 // ---------- report card: current result, standing, bands ----------
 let serial = 0;
 function withAthlete(db: DB, id: string, sex: Sex, dob: string, parents?: [number, number]): DB {
@@ -336,4 +497,10 @@ assert(
   "A storage error with its cause is translated sentence by sentence",
 );
 
-console.log("domain checks passed");
+liveEngineChecks.then(
+  () => console.log("domain checks passed"),
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);

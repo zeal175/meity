@@ -17,13 +17,28 @@ still frames. Both ship inside the app, so no test needs a network connection.
 | 4 | Standing vertical jump | The camera measures jump reach minus standing reach against wall marks. Flight time is a cross-check. | 3, best counts |
 | 5 | Standing broad jump | The camera measures from the take-off line to the nearest contact. It flags a foul at the line and a hand or seat landing behind the heels. | 3, best counts |
 | 6 | Medicine ball throw | The camera follows the ball from release to its first ground contact. The ball is 2 kg for male athletes and 1 kg for female athletes. | 3, best counts |
-| 7 | 30 m run | One phone on a stand, side-on. Timing runs from first movement to the chest crossing the finish line. | 2, fastest counts |
-| 8 | 4 × 10 m shuttle | Timing runs from the start signal. The camera checks all 3 hand touches and records 4 leg splits. A missed touch makes the run invalid. | 1 |
-| 9 | Sit-ups | Counted live over 45 s for every age. Each sit-up is judged against the handbook's three fouls. | 1 |
-| 10 | 800 m run | A coach timer with a tap per lap, or GPS with the athlete carrying the phone. 800 m for every age. | 1 |
+| 7 | 30 m run | One phone on a stand, side-on. When the runner is still, the phone says Ready and Go. Timing runs from first movement to the chest crossing the finish line. | 2, fastest counts |
+| 8 | 4 × 10 m shuttle | Timing runs from GO. The camera checks all 3 hand touches and records 4 leg splits for the athlete nearest the phone. A missed touch makes the run invalid. A second athlete in the same run is timed by stopwatch and typed in. | 1 |
+| 9 | Sit-ups | Counted live over 45 s for every age, at the moment the elbows touch the knees. Each sit-up is judged against the handbook's three fouls. | 1 |
+| 10 | 800 m run | A coach lap timer, standing in for the handbook's stopwatch, with a tap per lap. 800 m for every age. | 1 |
+
+Every test also takes a typed result, labelled Manual, for when the camera cannot be used.
 
 The app also does the following:
 
+- **Marks that stay put.** Tape marks and lines are tapped once. When the phone turns or tilts,
+  the motion sensors move the marks with the picture, and once the phone settles each mark is
+  found again in the picture. If the phone moves during an attempt, the attempt stops and
+  nothing is saved. See [docs/capture-anchors.md](./docs/capture-anchors.md).
+- **Quick repeats.** After Save, the camera comes back with the marks kept, the attempt number
+  and the best so far. "Next athlete" opens the same test for the next athlete who has not done
+  it.
+- **Spoken prompts.** Android's own text-to-speech says the handbook's commands (Ready, Go,
+  Stop) in the app's language, with voices installed on the phone. The tones still give the
+  timing, and are all that sounds where no voice is installed.
+- **Volume key or remote.** On the ready screen, a volume key or a Bluetooth selfie remote
+  starts the attempt.
+- **Phone health.** The camera screen warns when the phone is hot or the battery is low.
 - **Saved video.** Each attempt is saved on the phone as an MP4, or WebM where the phone cannot
   record MP4. The clip starts with the coach saying the athlete's name, the test and the date.
   The decisive frame is kept as an annotated still.
@@ -43,8 +58,8 @@ The app also does the following:
 
 ```bash
 npm ci
-npm run dev          # http://localhost:3000
-npm run check        # domain, analyzer and Tamil-coverage checks
+npm run dev          # http://localhost:3004
+npm run check        # domain, analyzer, mark-following and Hindi/Tamil-coverage checks
 npm run build:web    # static export in out/
 ```
 
@@ -55,6 +70,8 @@ Android and iOS builds are covered in [docs/mobile-build.md](./docs/mobile-build
 - **Accuracy figures come from synthetic landmark sequences, not from athletes.** They are produced
   by `scripts/check-analyzers.ts`, and real-video validation is still to be done. See
   [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md) for each test's result and its limits.
+- **Marks that follow the phone are checked on synthetic pictures only.** How far they drift on a
+  real phone, and the right limit for the phone-moved guard, still have to be measured.
 - **BMI category.** Ages 5–19 use the WHO 2007 BMI-for-age reference, bundled from WHO's own
   tables in `lib/who-bmi.ts`, so it works offline. Adults use the Indian cut-offs of 23 and 25.
 - **Percentiles are local.** The handbook publishes no norm tables. A percentile appears once 10

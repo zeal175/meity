@@ -13,7 +13,10 @@ export interface DeviceProfile {
     height: number;
     frameRate: number;
   };
-  /** Prefer CPU on weak GPUs that stall under WebGL. */
+  /**
+   * Prefer CPU on weak GPUs that stall under WebGL. Only the first guess: the capture screen
+   * times both delegates on the phone once and keeps the faster (lib/vision/speed.ts).
+   */
   preferCpu: boolean;
   reason: string;
 }

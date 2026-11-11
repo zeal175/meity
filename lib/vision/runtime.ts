@@ -21,7 +21,11 @@ export interface PoseEngineOptions {
   mode: RunningMode;
   numPoses?: number;
   segmentation?: boolean;
+  /** Delegate to try first. Default GPU, or CPU with preferCpu. */
+  delegate?: Delegate;
   preferCpu?: boolean;
+  /** Only `delegate`: fail instead of falling back to the other, so each one can be timed on its own. */
+  strict?: boolean;
   minDetection?: number;
   minPresence?: number;
   minTracking?: number;
@@ -56,6 +60,12 @@ let filesetPromise: Promise<Fileset> | null = null;
 // MediaPipe's loader uses globals while it boots, so tasks are created one at a time.
 let createQueue: Promise<unknown> = Promise.resolve();
 const engines = new Map<string, Promise<PoseEngine>>();
+/** Cache key of each engine handed out, so one engine can be released on its own. */
+const keys = new Map<PoseEngine, string>();
+
+function firstDelegate(options: PoseEngineOptions): Delegate {
+  return options.delegate ?? (options.preferCpu ? "CPU" : "GPU");
+}
 
 function loadVision(): Promise<Vision> {
   if (!visionPromise) visionPromise = import("@mediapipe/tasks-vision");
@@ -78,7 +88,8 @@ function keyOf(options: PoseEngineOptions): string {
     options.mode,
     options.numPoses ?? 1,
     options.segmentation ? "mask" : "nomask",
-    options.preferCpu ? "cpu" : "gpu",
+    firstDelegate(options),
+    options.strict ? "only" : "",
     options.slot ?? "",
   ].join("|");
 }
@@ -90,15 +101,29 @@ export function getPoseEngine(options: PoseEngineOptions): Promise<PoseEngine> {
   if (!engine) {
     engine = createPoseEngine(options);
     engines.set(key, engine);
-    engine.catch(() => engines.delete(key));
+    engine.then(
+      (made) => keys.set(made, key),
+      () => engines.delete(key),
+    );
   }
   return engine;
+}
+
+/** Closes one engine and drops it from the cache, e.g. the slower delegate once the phone is timed. */
+export function releasePoseEngine(engine: PoseEngine): void {
+  const key = keys.get(engine);
+  if (key != null) {
+    keys.delete(engine);
+    engines.delete(key);
+  }
+  engine.close();
 }
 
 /** Frees every cached engine (GPU memory). Safe to call when leaving the capture flow. */
 export async function releasePoseEngines(): Promise<void> {
   const all = [...engines.values()];
   engines.clear();
+  keys.clear();
   for (const pending of all) {
     try {
       (await pending).close();
@@ -117,14 +142,17 @@ export function createPoseEngine(options: PoseEngineOptions): Promise<PoseEngine
 async function build(options: PoseEngineOptions): Promise<PoseEngine> {
   const vision = await loadVision();
   const fileset = await loadFileset();
-  const delegates: Delegate[] = options.preferCpu ? ["CPU", "GPU"] : ["GPU", "CPU"];
+  const first = firstDelegate(options);
+  const delegates: Delegate[] = options.strict ? [first] : [first, first === "GPU" ? "CPU" : "GPU"];
   let lastError: unknown = null;
 
   for (const delegate of delegates) {
     let landmarker: Landmarker | null = null;
+    const canvas = glCanvas();
     try {
       landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: MODELS[options.model], delegate },
+        canvas,
         runningMode: options.mode,
         numPoses: options.numPoses ?? 1,
         minPoseDetectionConfidence: options.minDetection ?? 0.45,
@@ -132,7 +160,7 @@ async function build(options: PoseEngineOptions): Promise<PoseEngine> {
         minTrackingConfidence: options.minTracking ?? 0.45,
         outputSegmentationMasks: options.segmentation ?? false,
       });
-      const engine = wrap(landmarker, options, delegate);
+      const engine = wrap(landmarker, options, delegate, canvas);
       warmUp(engine);
       return engine;
     } catch (error) {
@@ -142,9 +170,35 @@ async function build(options: PoseEngineOptions): Promise<PoseEngine> {
       } catch {
         // ignore
       }
+      loseContext(canvas);
     }
   }
   throw lastError instanceof Error ? lastError : new Error("The pose model could not be loaded on this phone.");
+}
+
+/**
+ * The canvas MediaPipe would make for itself (same rule as its own: OffscreenCanvas, except on
+ * Safari before 17), made here so that closing an engine can free its WebGL context at once.
+ * Phones allow only a few live WebGL contexts, and a lost one stops its engine.
+ */
+function glCanvas(): HTMLCanvasElement | OffscreenCanvas | undefined {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const safari = ua.includes("Safari") && !ua.includes("Chrome");
+  const version = /Version\/(\d+).*Safari/.exec(ua);
+  if (typeof OffscreenCanvas !== "undefined" && (!safari || (version != null && Number(version[1]) >= 17))) {
+    return new OffscreenCanvas(1, 1);
+  }
+  return typeof document === "undefined" ? undefined : document.createElement("canvas");
+}
+
+function loseContext(canvas: HTMLCanvasElement | OffscreenCanvas | undefined): void {
+  if (!canvas) return;
+  try {
+    const gl = (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) as WebGLRenderingContext | null;
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  } catch {
+    // No context was made, or it is already gone.
+  }
 }
 
 /** First inference compiles GPU shaders; doing it now keeps that cost out of a live attempt. */
@@ -160,7 +214,12 @@ function warmUp(engine: PoseEngine): void {
   engine.detect(canvas, canvas.width, canvas.height);
 }
 
-function wrap(landmarker: Landmarker, options: PoseEngineOptions, delegate: Delegate): PoseEngine {
+function wrap(
+  landmarker: Landmarker,
+  options: PoseEngineOptions,
+  delegate: Delegate,
+  canvas: HTMLCanvasElement | OffscreenCanvas | undefined,
+): PoseEngine {
   let lastTs = 0;
   let offset = 0;
   let closed = false;
@@ -205,7 +264,11 @@ function wrap(landmarker: Landmarker, options: PoseEngineOptions, delegate: Dele
     close() {
       if (closed) return;
       closed = true;
-      landmarker.close();
+      try {
+        landmarker.close();
+      } finally {
+        loseContext(canvas);
+      }
     },
   };
 }

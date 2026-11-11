@@ -697,8 +697,8 @@ export const HI: Record<string, string> = {
   "Phone level at about head height, 2–3 m from the wall, portrait.": "फ़ोन सिर की ऊँचाई के आसपास समतल, दीवार से 2–3 मी, खड़ा।",
   "Put two tape marks on the wall at known heights, for example 100 cm and 200 cm, beside where the athlete stands.":
     "जहाँ खिलाड़ी खड़ा होगा उसके बगल में, दीवार पर ज्ञात ऊँचाई पर टेप के दो निशान लगाएँ, जैसे 100 सेमी और 200 सेमी।",
-  "Phone on a stand or held level at about head height, 2–3 m from the wall and square to it.":
-    "फ़ोन स्टैंड पर या हाथ में समतल, सिर की ऊँचाई के आसपास, दीवार से 2–3 मी दूर और उसके ठीक सामने।",
+  "Phone on a stand or propped up, level at about head height, 2–3 m from the wall and square to it.":
+    "फ़ोन स्टैंड पर या किसी सहारे पर टिकाकर, समतल, सिर की ऊँचाई के आसपास, दीवार से 2–3 मी दूर और उसके ठीक सामने।",
   "Tap the two marks and correct their readings if needed.": "दोनों निशानों पर टैप करें और ज़रूरत हो तो उनकी रीडिंग ठीक करें।",
   "Barefoot, heels, buttocks and upper back on the wall, looking straight ahead. Press start and stay still for a few seconds.":
     "नंगे पैर; एड़ियाँ, नितंब और ऊपरी पीठ दीवार पर, नज़र सामने। शुरू दबाएँ और कुछ सेकंड स्थिर रहें।",
@@ -744,8 +744,6 @@ export const HI: Record<string, string> = {
   "Mark the start and finish lines 30 m apart, with a cone at each end of both lines.": "स्टार्ट और फ़िनिश रेखाएँ 30 मी की दूरी पर बनाएँ, दोनों रेखाओं के हर सिरे पर एक कोन रखें।",
   "Phone on a stand, side-on to the middle of the track, about 20 m back, with both lines in view.": "फ़ोन स्टैंड पर, ट्रैक के बीच की ओर बगल से, लगभग 20 मी पीछे, दोनों रेखाएँ दिखें।",
   "Tap both ends of the start line, then both ends of the finish line.": "स्टार्ट रेखा के दोनों सिरों पर टैप करें, फिर फ़िनिश रेखा के दोनों सिरों पर।",
-  "One runner at a time. Press start, let the runner stand still behind the line, then say go.":
-    "एक बार में एक धावक। शुरू दबाएँ, धावक को रेखा के पीछे स्थिर खड़ा होने दें, फिर “जाओ” बोलें।",
   "Tap the start line": "स्टार्ट रेखा पर टैप करें",
   "Tap the finish line": "फ़िनिश रेखा पर टैप करें",
   "On a stand side-on to the lane, about 9 m back, both lines in view, landscape.": "स्टैंड पर, लेन के बगल में, लगभग 9 मी पीछे, दोनों रेखाएँ दिखें, आड़ा।",
@@ -1151,4 +1149,72 @@ export const HI: Record<string, string> = {
   "Synced on device (no upload)": "डिवाइस पर सिंक (अपलोड नहीं)",
   Queued: "कतार में",
   Tamil: "தமிழ்",
+  // ---------- Analyzer messages ----------
+  "The ball was lost before it landed.": "गेंद ज़मीन पर गिरने से पहले नज़र से छूट गई।",
+  "Move the phone back so the whole flight is in the picture, against a plain background if possible, or enter the distance by hand.":
+    "फ़ोन को पीछे करें ताकि गेंद की पूरी उड़ान तस्वीर में आए, हो सके तो सादी पृष्ठभूमि के सामने, या दूरी हाथ से दर्ज करें।",
+  "The camera moved.": "कैमरा हिल गया।",
+  "Put the phone on a stand and keep it still.": "फ़ोन को स्टैंड पर रखें और स्थिर रखें।",
+  "The camera moved during the run, so the time cannot be trusted.": "दौड़ के दौरान कैमरा हिल गया, इसलिए समय भरोसेमंद नहीं है।",
+
+  // ---------- Handbook setup and hand entry ----------
+  "Side view from about 1 m up and 2 m away, landscape.": "लगभग 1 मीटर ऊँचाई और 2 मीटर दूरी से साइड व्यू, लैंडस्केप।",
+  "You tap two tape readings once.": "आप टेप की दो रीडिंग एक बार टैप करते हैं।",
+  "The app reads the fingertips along the tape and keeps the furthest point held steady for 2 seconds with the knee straight.":
+    "ऐप टेप पर उँगलियों के सिरे पढ़ता है और घुटना सीधा रखते हुए 2 सेकंड स्थिर रखे गए सबसे दूर के बिंदु को लेता है।",
+  "One phone, side-on, both lines in view, landscape.": "एक फ़ोन, साइड से, दोनों रेखाएँ दिखती हुईं, लैंडस्केप।",
+  "You tap the two lines.": "आप दोनों रेखाएँ टैप करते हैं।",
+  "The app times from GO, checks a hand touch at each turn, and stops when the torso crosses the start line on the fourth leg.":
+    "ऐप GO से समय लेता है, हर मोड़ पर हाथ का स्पर्श जाँचता है, और चौथे चरण में धड़ के शुरुआती रेखा पार करते ही रुकता है।",
+  "When two athletes run together it times the one nearest the phone; time the other with a stopwatch and enter it by hand.":
+    "जब दो खिलाड़ी साथ दौड़ें, तो यह फ़ोन के सबसे पास वाले का समय लेता है; दूसरे का समय स्टॉपवॉच से लेकर हाथ से दर्ज करें।",
+  "Coach timer: start on the signal, tap each lap, and the clock stops on the last lap.": "कोच टाइमर: संकेत पर शुरू करें, हर लैप पर टैप करें, और आख़िरी लैप पर घड़ी रुक जाती है।",
+  "Enter both reaches in centimetres.": "दोनों पहुँच सेंटीमीटर में दर्ज करें।",
+  "The jump reach must be higher than the standing reach.": "जंप पहुँच खड़े होकर की पहुँच से ज़्यादा होनी चाहिए।",
+  "Check the two reaches: the jump is too high to be right.": "दोनों पहुँच जाँचें: यह छलाँग सही होने के लिए बहुत ऊँची है।",
+  "Barefoot, heels, buttocks and upper back on the wall, feet together, arms by the sides, palms facing the thighs, looking straight ahead.":
+    "नंगे पैर, एड़ियाँ, नितंब और ऊपरी पीठ दीवार से लगी हों, पैर साथ, बाँहें बगल में, हथेलियाँ जाँघों की ओर, नज़र सीधी सामने।",
+  "Press start.": "स्टार्ट दबाएँ।",
+  "The athlete stretches up without raising the heels, holds a full breath and stays still for a few seconds.":
+    "खिलाड़ी एड़ियाँ उठाए बिना ऊपर की ओर खिंचे, पूरी साँस रोके और कुछ सेकंड स्थिर रहे।",
+  "If two athletes run together, the camera times the one nearest the phone.": "अगर दो खिलाड़ी साथ दौड़ें, तो कैमरा फ़ोन के सबसे पास वाले का समय लेता है।",
+  "Time the other with a stopwatch and enter it by hand under their own name.": "दूसरे का समय स्टॉपवॉच से लें और उसके अपने नाम से हाथ से दर्ज करें।",
+
+  // Session page
+  "Attempt and media saved on this phone.": "प्रयास और मीडिया इस फ़ोन पर सहेजे गए।",
+  "Nothing was uploaded.": "कुछ भी अपलोड नहीं हुआ।",
+  "Attempt saved on this device.": "प्रयास इस डिवाइस पर सहेजा गया।",
+  "Could not save the local media: {why}": "स्थानीय मीडिया सहेजा नहीं जा सका: {why}",
+  "Could not save the local media on this phone.": "स्थानीय मीडिया इस फ़ोन पर सहेजा नहीं जा सका।",
+  "Camera setup": "कैमरा सेटअप",
+  "Standing reach (cm)": "खड़े होकर पहुँच (सेमी)",
+  "Jump reach (cm)": "कूदकर पहुँच (सेमी)",
+  "Score: {n} cm": "स्कोर: {n} सेमी",
+  "Next athlete": "अगला खिलाड़ी",
+  "Every athlete with consent has a result for this test.": "सहमति वाले हर खिलाड़ी का इस टेस्ट का परिणाम मौजूद है।",
+
+  // Marks that stay in place, spoken prompts, phone condition
+  "The phone moved during the attempt.": "प्रयास के दौरान फ़ोन हिल गया।",
+  "Check the marks and start again.": "निशान जाँचें और फिर से शुरू करें।",
+  "Phone moved": "फ़ोन हिल गया",
+  "A mark could not be found after the phone moved.": "फ़ोन हिलने के बाद एक निशान नहीं मिला।",
+  "Tap it again.": "उसे फिर से टैप करें।",
+  "The picture has changed since these marks were saved.": "ये निशान सहेजने के बाद तस्वीर बदल गई है।",
+  "Mark the setup again.": "सेटअप फिर से चिह्नित करें।",
+  "Hold the phone still…": "फ़ोन को स्थिर रखें…",
+  Ready: "तैयार",
+  Go: "जाओ",
+  "Attempt {n} of {total}": "प्रयास {n} / {total}",
+  "Best {value}": "सर्वश्रेष्ठ {value}",
+  "These marks were saved earlier and cannot be checked against the picture.": "ये निशान पहले सहेजे गए थे और इन्हें तस्वीर से जाँचा नहीं जा सकता।",
+  "Keep them only if the phone has not moved.": "इन्हें तभी रखें जब फ़ोन हिला न हो।",
+  "Mark again": "फिर से चिह्नित करें",
+  "Keep marks": "निशान रखें",
+  "Phone steady": "फ़ोन स्थिर",
+  "Phone moving": "फ़ोन हिल रहा है",
+  "Phone hot: rest it in the shade": "फ़ोन गर्म है: इसे छाया में रखें",
+  "Battery {n}%": "बैटरी {n}%",
+  "One runner at a time.": "एक बार में एक धावक।",
+  "Press start and let the runner stand still behind the line.": "स्टार्ट दबाएँ और धावक को रेखा के पीछे स्थिर खड़ा रहने दें।",
+  "The phone says Ready, then Go: give the start on Go.": "फ़ोन पहले “तैयार”, फिर “जाओ” बोलेगा: “जाओ” पर शुरुआत का संकेत दें।",
 };
