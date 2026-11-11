@@ -1996,12 +1996,29 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
 }
 .capture-banner-action p { margin: 0; }
 .capture-banner-action .cam-text { align-self: flex-end; }
-.capture-orient {
-  bottom: auto;
+/* Two classes so the base .capture-card (later in the file, and its landscape override) cannot
+   put back bottom/transform and stretch this card from mid-screen to the bottom. */
+.capture-card.capture-orient {
   top: 50%;
+  bottom: auto;
+  left: 50%;
   transform: translate(-50%, -50%);
-  width: min(calc(100vw - 32px), 400px);
+  width: min(calc(100vw - 48px), 320px);
+  max-height: none;
+  padding: 12px 14px;
+  border-radius: 18px;
   text-align: left;
+  animation: capture-orient-in 0.3s var(--ease-out) both;
+}
+.capture-card.capture-orient .capture-card-title {
+  margin-top: 0;
+  font-size: 14.5px;
+  line-height: 1.3;
+}
+.capture-card.capture-orient .capture-actions { margin-top: 10px; }
+@keyframes capture-orient-in {
+  from { opacity: 0; transform: translate(-50%, -46%); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
 }
 
 .capture-readout {
@@ -2309,10 +2326,6 @@ html:lang(hi) .setup-diagram .dg-cap { font-size: 9px; letter-spacing: 0; }
   min-height: 40px;
   padding: 0 14px;
   font-size: 14px;
-}
-.capture-orient.capture-card-mini,
-.capture-card.capture-orient {
-  padding: 14px 16px;
 }
 
 .capture-announce { text-align: center; }

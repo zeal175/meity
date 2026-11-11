@@ -15,9 +15,11 @@ import { beep, countdown, silence, TONES, unlockAudio, vibrate } from "@/lib/vis
 import {
   addMicTrack,
   attachStream,
+  isAppleMobile,
   layoutVideoCover,
   openCamera,
   raiseResolution,
+  showsFrames,
   startFrameLoop,
   stopStream,
   type FrameTick,
@@ -193,6 +195,8 @@ export function CaptureScreen({
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const loupeRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  /** iOS: the clip's mic is opened with the camera. Turned off if that leaves the preview blank. */
+  const micWithCameraRef = useRef(recordClip && isAppleMobile());
   const engineRef = useRef<PoseEngine | null>(null);
   /** Runs the live model on the faster delegate for this phone (timed once, then remembered). */
   const liveRef = useRef<LiveEngine | null>(null);
@@ -377,23 +381,37 @@ export function CaptureScreen({
           setMeta(`${video.videoWidth}×${video.videoHeight}`);
           if (short < 700) setFileNote(t("This video is below 720p, so the result may be less exact."));
         } else {
-          // Same live path for every AI test (height included): video-only preview, orientation from the plan.
-          const opened = await openCamera(liveCameraRequest("environment"));
-          if (cancelled) {
+          // Same live path for every AI test (height included), orientation from the plan. On iOS
+          // the mic for the clip's spoken announcement opens here, with the camera: adding it at
+          // record time blanks the preview there.
+          const openLive = async (withMic: boolean) => {
+            const next = await openCamera({ ...liveCameraRequest("environment"), audio: withMic });
+            if (cancelled) {
+              stopStream(next.stream);
+              return null;
+            }
+            streamRef.current = next.stream;
+            if (plan.cameraLongSide) await raiseResolution(next.stream, plan.cameraLongSide);
+            if (cancelled) return null;
+            const box = boxRef.current;
+            await attachStream(video, next.stream, "cover", {
+              boxW: box.w || undefined,
+              boxH: box.h || undefined,
+            });
+            return cancelled ? null : next;
+          };
+          let opened = await openLive(micWithCameraRef.current);
+          if (!opened) return;
+          if (opened.stream.getAudioTracks().length && !(await showsFrames(video))) {
+            if (cancelled) return;
+            // Mic and camera together left this phone's preview blank: reopen without the mic.
+            micWithCameraRef.current = false;
             stopStream(opened.stream);
-            return;
+            opened = await openLive(false);
+            if (!opened) return;
           }
-          streamRef.current = opened.stream;
-          if (plan.cameraLongSide) await raiseResolution(opened.stream, plan.cameraLongSide);
-          if (cancelled) return;
           facingRef.current = "environment";
           setFacing("environment");
-          const box = boxRef.current;
-          await attachStream(video, opened.stream, "cover", {
-            boxW: box.w || undefined,
-            boxH: box.h || undefined,
-          });
-          if (cancelled) return;
           const shownW = video.videoWidth || opened.width;
           const shownH = video.videoHeight || opened.height;
           setMeta(`${shownW}×${shownH} · ${Math.round(opened.frameRate || plan.fps)} fps · ${t("Rear")}`);
@@ -618,6 +636,17 @@ export function CaptureScreen({
     if (stage === "opening" || stage === "error") return;
     ensurePrecise();
   }, [plan.precise, ensurePrecise, stage]);
+
+  // iOS pauses the preview when capture is interrupted and does not resume it by itself.
+  useEffect(() => {
+    if (source !== "camera") return;
+    const id = window.setInterval(() => {
+      const video = videoRef.current;
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (video?.paused && track?.readyState === "live" && !track.muted) void video.play().catch(() => undefined);
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [source]);
 
   // ---------- phone tilt ----------
   useEffect(() => {
@@ -1126,7 +1155,7 @@ export function CaptureScreen({
     setSwitching(true);
     setNotice("");
     try {
-      const opened = await openCamera(liveCameraRequest(next));
+      const opened = await openCamera({ ...liveCameraRequest(next), audio: micWithCameraRef.current });
       if (plan.cameraLongSide) await raiseResolution(opened.stream, plan.cameraLongSide);
       const previous = streamRef.current;
       streamRef.current = opened.stream;
@@ -1519,15 +1548,18 @@ export function CaptureScreen({
 
     const cam = nativeRef.current;
     if (recordClip && (cam || streamRef.current)) {
+      let withSound = true;
       if (cam) {
         // The plugin records the MP4, and asks for the microphone the first time.
         recorderRef.current = (await cam.startClip(true)) ? nativeClip(cam) : null;
       } else if (streamRef.current) {
-        await addMicTrack(streamRef.current);
+        withSound = await addMicTrack(streamRef.current);
         recorderRef.current = startClip(streamRef.current);
+        if (video.paused) await video.play().catch(() => undefined);
       }
       setRecording(!!recorderRef.current);
-      if (recorderRef.current && announcement) {
+      // The spoken name and test are only worth the wait when the clip records sound.
+      if (recorderRef.current && announcement && withSound) {
         go("announce");
         await new Promise<void>((resolve) => {
           let settled = false;

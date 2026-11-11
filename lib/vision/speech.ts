@@ -1,6 +1,7 @@
 "use client";
 
 import { nativePrepareVoice, nativeSpeak } from "../native";
+import { isAppleMobile } from "./frames";
 
 /**
  * Spoken prompts: ready, go, stop. The tones in audio.ts stay the timing signal; speech starts a
@@ -14,6 +15,9 @@ let native = false;
 
 function webVoice(lang: VoiceLang): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  // iOS: speechSynthesis takes the audio session and interrupts camera capture (both tracks go
+  // muted and the preview freezes), so the web voice stays off there; the tones still sound.
+  if (isAppleMobile()) return null;
   return window.speechSynthesis.getVoices().find((voice) => voice.localService && voice.lang.toLowerCase().startsWith(lang)) ?? null;
 }
 
@@ -26,7 +30,7 @@ export async function prepareVoice(lang: VoiceLang): Promise<void> {
 
 /** iOS speaks only after a first utterance made in answer to a tap. Call at the start of a tap's work. */
 export function unlockVoice(): void {
-  if (!native && typeof window !== "undefined" && "speechSynthesis" in window) {
+  if (!native && !isAppleMobile() && typeof window !== "undefined" && "speechSynthesis" in window) {
     window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   }
 }

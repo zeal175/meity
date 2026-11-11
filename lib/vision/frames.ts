@@ -385,9 +385,40 @@ export async function attachStream(
   }
 }
 
+/** iPhone and iPad (iPadOS reports a Mac user agent with touch). */
+export function isAppleMobile(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent;
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
+/** True once the element presents a frame within `ms`; false if the preview stays blank. */
+export function showsFrames(video: HTMLVideoElement, ms = 1500): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const settle = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => settle(false), ms);
+    const v = video as RvfcVideo;
+    if (typeof v.requestVideoFrameCallback === "function") v.requestVideoFrameCallback(() => settle(true));
+    const start = video.currentTime;
+    const poll = window.setInterval(() => {
+      if (video.videoWidth > 0 && video.currentTime > start) settle(true);
+    }, 100);
+  });
+}
+
 /** Adds a microphone track for clip recording. Leaves the preview alone if the mic is denied. */
 export async function addMicTrack(stream: MediaStream): Promise<boolean> {
   if (stream.getAudioTracks().some((track) => track.readyState === "live")) return true;
+  // iOS WebKit blanks the live camera preview when the microphone opens mid-stream. There the mic
+  // is opened with the camera instead (CaptureScreen), or the clip stays video-only.
+  if (isAppleMobile()) return false;
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return false;
   try {
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
