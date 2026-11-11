@@ -56,11 +56,14 @@ export function formatClock(ms: number, decimals = 1): string {
 export function EnduranceTimer({
   title,
   distanceM,
+  gpsOption = false,
   onClose,
   onResult,
 }: {
   title: string;
   distanceM: number;
+  /** Offers GPS timing beside the coach timer. Off for KHOJ results: the handbook says stopwatch. */
+  gpsOption?: boolean;
   onClose: () => void;
   onResult: (result: TimerResult) => void;
 }) {
@@ -320,14 +323,16 @@ export function EnduranceTimer({
       <div className="timer-body">
         {phase === "setup" ? (
           <div className="timer-setup">
-            <div className="segment" role="radiogroup" aria-label={t("Timing method")}>
-              <button type="button" className={mode === "laps" ? "is-on" : ""} onClick={() => setMode("laps")} aria-pressed={mode === "laps"}>
-                {t("Coach timer")}
-              </button>
-              <button type="button" className={mode === "gps" ? "is-on" : ""} onClick={() => setMode("gps")} aria-pressed={mode === "gps"}>
-                {t("GPS")}
-              </button>
-            </div>
+            {gpsOption ? (
+              <div className="segment" role="radiogroup" aria-label={t("Timing method")}>
+                <button type="button" className={mode === "laps" ? "is-on" : ""} onClick={() => setMode("laps")} aria-pressed={mode === "laps"}>
+                  {t("Coach timer")}
+                </button>
+                <button type="button" className={mode === "gps" ? "is-on" : ""} onClick={() => setMode("gps")} aria-pressed={mode === "gps"}>
+                  {t("GPS")}
+                </button>
+              </div>
+            ) : null}
             {mode === "laps" ? (
               <>
                 <p className="timer-help">{t("Start on the signal, tap LAP each time the athlete crosses the line. The clock stops on the last lap.")}</p>

@@ -1,6 +1,6 @@
 "use client";
 
-import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from "@capacitor/core";
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle, type PluginListenerHandle } from "@capacitor/core";
 import type { PaletteId } from "@/lib/theme";
 
 /**
@@ -9,11 +9,19 @@ import type { PaletteId } from "@/lib/theme";
  *  - print: the system print sheet for the current page, which also offers "Save as PDF".
  *    The page is laid out by the print CSS, and the WebView shapes Hindi text correctly.
  *  - keepAwake: keeps the screen on during an attempt (older WebViews have no Wake Lock API).
- * In a plain browser both fall back to the web APIs.
+ *  - prepareVoice, speak: spoken prompts (Android only; Android's WebView has no speechSynthesis).
+ *  - captureKeys: a volume key or Bluetooth remote starts the attempt (Android only).
+ *  - deviceHealth: heat and battery (Android only).
+ * In a plain browser these fall back to the web APIs, or do nothing.
  */
 interface StationPlugin {
   print(options: { name: string }): Promise<{ completed?: boolean }>;
   keepAwake(options: { on: boolean }): Promise<void>;
+  prepareVoice(options: { lang: string }): Promise<{ available?: boolean }>;
+  speak(options: { text: string }): Promise<void>;
+  captureKeys(options: { on: boolean }): Promise<void>;
+  deviceHealth(): Promise<{ thermal?: number; battery?: number; charging?: boolean }>;
+  addListener(event: "captureKey", listener: () => void): Promise<PluginListenerHandle>;
 }
 
 const Station = registerPlugin<StationPlugin>("Station");
@@ -70,6 +78,67 @@ export function syncSystemBars(appearanceOrLight: boolean | "dark" | "light" | "
     appearanceOrLight === "light" ||
     appearanceOrLight === "sun";
   SystemBars.setStyle({ style: light ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => undefined);
+}
+
+/** Readies a voice installed on the phone for this language. False: none, or no such plugin. */
+export async function nativePrepareVoice(lang: string): Promise<boolean> {
+  if (!isNative()) return false;
+  try {
+    return (await Station.prepareVoice({ lang })).available === true;
+  } catch {
+    return false;
+  }
+}
+
+export function nativeSpeak(text: string): void {
+  Station.speak({ text }).catch(() => undefined);
+}
+
+/** While on, the phone's volume keys and Bluetooth remotes call `onKey`. Returns the off switch. */
+export function watchCaptureKeys(onKey: () => void): () => void {
+  if (!isNative()) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let stopped = false;
+  Station.addListener("captureKey", onKey)
+    .then((listener) => {
+      if (stopped) void listener.remove();
+      else handle = listener;
+    })
+    .catch(() => undefined);
+  Station.captureKeys({ on: true }).catch(() => undefined);
+  return () => {
+    stopped = true;
+    void handle?.remove();
+    Station.captureKeys({ on: false }).catch(() => undefined);
+  };
+}
+
+export interface DeviceHealth {
+  /** Android's thermal status, 0 (none) to 6 (shutdown). Null where the phone cannot say. */
+  thermal: number | null;
+  /** Percent. Null where the phone cannot say. */
+  battery: number | null;
+  charging: boolean;
+}
+
+export async function deviceHealth(): Promise<DeviceHealth> {
+  if (isNative()) {
+    try {
+      const health = await Station.deviceHealth();
+      return { thermal: health.thermal ?? null, battery: health.battery ?? null, charging: health.charging ?? false };
+    } catch {
+      // Plugin missing in an older shell, or iOS: the web API below, where there is one.
+    }
+  }
+  type BatteryManagerLike = { level: number; charging: boolean };
+  const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryManagerLike> };
+  if (!nav.getBattery) return { thermal: null, battery: null, charging: false };
+  try {
+    const battery = await nav.getBattery();
+    return { thermal: null, battery: Math.round(battery.level * 100), charging: battery.charging };
+  } catch {
+    return { thermal: null, battery: null, charging: false };
+  }
 }
 
 /** Turns the native keep-screen-on flag on or off. Returns false when there is no native shell. */

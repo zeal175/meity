@@ -15,12 +15,12 @@ and there is no server. Routes take query parameters so the export stays static:
 | Folder | Contents |
 |---|---|
 | `app/` | Screens: sign-in, athletes, athlete page with the battery grid, report card, test catalogue, test session, per-test report, queue, privacy |
-| `components/capture/` | `CaptureScreen` (camera or uploaded video, calibration taps, live overlay, countdown, review), `EnduranceTimer` (lap timer and GPS), placement diagrams |
+| `components/capture/` | `CaptureScreen` (camera or uploaded video, calibration taps, live overlay, countdown, review) for all seven filmed tests, `markKeeper.ts` (marks that follow the phone, and the phone-moved guard), `EnduranceTimer` (lap timer; GPS is off for the 800 m), placement diagrams |
 | `components/` | App shell (`Screen`, language and sunlight switches), `Evidence` (key frame and clip), `VideoStorage`, press feedback |
-| `lib/vision/` | MediaPipe loader, frame clock, person tracking and smoothing, geometry, motion sensing, audio cues, tilt sensor |
+| `lib/vision/` | MediaPipe loader, frame clock, person tracking and smoothing, geometry, motion sensing, audio cues, tilt and orientation sensors, mark anchors (`anchor.ts`), spoken prompts (`speech.ts`) |
 | `lib/tests/` | One analyzer per camera test, capture plans, calibration, shared ground and wall scales |
 | `lib/` | Protocols (`domain.ts`), records (`actions.ts`, `select.ts`), storage (`store.tsx`, `db-store.ts`, `media.ts`), BMI, report-card standing (`norms.ts`), i18n, native bridge |
-| `scripts/` | `check.ts` (domain), `check-analyzers.ts` with `sim/` (analyzers on synthetic sequences), `check-i18n.ts` (Hindi coverage), `sync-mediapipe.mjs` (copies the WASM runtime into `public/mediapipe`) |
+| `scripts/` | `check.ts` (domain), `check-analyzers.ts` with `sim/` (analyzers on synthetic sequences), `check-anchor.ts` (marks that follow the phone, on synthetic pictures), `check-i18n.ts` (Hindi coverage), `sync-mediapipe.mjs` (copies the WASM runtime into `public/mediapipe`) |
 | `android/`, `ios/` | Capacitor shells with the app's `Station` plugin |
 
 ## Vision pipeline
@@ -65,11 +65,41 @@ and there is no server. Routes take query parameters so the export stays static:
 
 - **Calibration.** Taps are mapped from screen to video pixels, with a zoom loupe. A rotated
   phone throws away taps made in the other orientation.
+- **Marks that follow the phone (`lib/vision/anchor.ts`, `components/capture/markKeeper.ts`).**
+  Live camera, rear lens, tests with marks. The details and the phone measurements still to do
+  are in [docs/capture-anchors.md](./docs/capture-anchors.md).
+  - Each tap stores the phone's orientation, a 41 × 41 grey crop around the point and a texture
+    score. They are saved with the calibration as `anchors`.
+  - `watchOrientation` in `lib/vision/sensors.ts` keeps recent `deviceorientation` readings,
+    matched to frame time. While the phone turns, each mark is moved by the rotation alone
+    (`K R K⁻¹`, lens from `HEIGHT.focalPerLongSide`, axes by screen orientation).
+  - When the phone settles, each textured mark is searched for near its predicted spot by
+    normalized cross-correlation, and moved only on a clear, unique match. The search always
+    uses the original crop, so errors do not build up. The calibration changes only when the
+    phone is settled and a mark has moved by more than half a video pixel, so the analyzer is
+    not rebuilt during a turn.
+  - A start waits up to 2 s for the phone to settle after the last tap.
+  - **Guard.** During an attempt, a turn of more than 0.4° for 250 ms, or the textured marks
+    and scene points shifting together by 2 px or more (on the 640 px working picture) in two
+    looks 500 ms apart, calls `cancelRun`. Nothing is saved.
+  - Saved marks are reused on a later visit only if the crops are found where they were.
 - **Readiness chips.** Before the start, chips check that the body is in view, the camera is
-  side-on, the phone is level (accelerometer) and the light is good enough.
+  side-on, the phone is level (accelerometer) and the light is good enough. "Phone steady" or
+  "Phone moving" shows where the phone has a gyroscope. Heat and low-battery chips come from
+  `Station.deviceHealth`.
 - **Start.** Timed tests start on a 3-2-1-GO countdown. The beeps are scheduled on the WebAudio
   clock and converted to the frame clock, which pins GO to within a few milliseconds. Other
-  tests wait for the athlete to move.
+  tests wait for the athlete to move. The 30 m (`cue: "ready-go"`) says Ready and Go once the
+  analyzer reports the runner set (`readyForGo`), and its clock still starts at first movement.
+- **Spoken prompts (`lib/vision/speech.ts`).** The Android WebView has no `speechSynthesis`, so
+  the app speaks through `Station.speak`, which uses Android's `TextToSpeech` with installed
+  voices only. On the web and iPhone, `speechSynthesis` is used with an on-device voice where
+  one exists. With no voice for the language, `say` returns false and only the tones sound.
+- **Repeat attempts.** After Save, with attempts left, the session page reopens `CaptureScreen`
+  with `resume`, so it goes straight to the ready screen with the marks kept. `progress` shows
+  the attempt number and the best so far.
+- **Keys.** While the ready screen is open, a volume, camera or enter key (also a Bluetooth
+  selfie remote) starts the attempt, with an 800 ms debounce. Keys do nothing during an attempt.
 - **Saved clip.** `MediaRecorder` records the attempt at about 2.5 Mbit/s, choosing MP4/H.264
   first and WebM where MP4 is not supported. It includes sound for the coach's spoken
   announcement of the athlete's name, the test and the date.
@@ -150,6 +180,15 @@ and there is no server. Routes take query parameters so the export stays static:
   - iOS: in `ios/App/App/SceneDelegate.swift`, registered by `MainViewController`.
   - Methods: `print({ name })` and `keepAwake({ on })`. The second uses `FLAG_KEEP_SCREEN_ON` on
     Android and `isIdleTimerDisabled` on iOS, because older WebViews have no Wake Lock API.
+  - Android only:
+    - `prepareVoice({ lang })` and `speak({ text })`: `TextToSpeech`, using a voice for the
+      language only if it is installed and needs no network. The manifest's `<queries>` lists
+      the `TTS_SERVICE` intent, which Android 11 and later need before an app can see the
+      speech engine.
+    - `captureKeys({ on })`: while on, `MainActivity.dispatchKeyEvent` passes volume, camera and
+      enter keys to the page as a `captureKey` event instead of changing the volume.
+    - `deviceHealth()`: battery level and charging state, and the thermal status from
+      `PowerManager` on Android 10 and later.
 - **Android permissions.** `CAMERA`, `RECORD_AUDIO` with `MODIFY_AUDIO_SETTINGS` (spoken
   announcement), fine and coarse location (geo-tag and GPS run), and `VIBRATE`. Each hardware
   feature is optional. The WebView asks for the runtime permissions when the page first uses the
@@ -184,13 +223,16 @@ and there is no server. Routes take query parameters so the export stays static:
 
 ## Checks
 
-`npm run check` runs three checks:
+`npm run check` runs four checks:
 
 1. **Domain checks.** Ages and handbook variants, protocol attempts and precision, parsing, BMI,
    consent, storage shape, report-card standing and bands, device classes, and translations.
-2. **Analyzer checks.** 34 synthetic scenarios across all camera tests, with tolerances listed in
+2. **Analyzer checks.** Synthetic scenarios across all camera tests, with tolerances listed in
    `TEST_BATTERY_STATUS.md`.
-3. **Hindi coverage.**
+3. **Mark checks (`check-anchor.ts`).** Rotation mapping in all four screen orientations,
+   re-finding marks on synthetic pictures, rejecting plain or repeating tape, occlusion, saved
+   marks, the guard, and the calibration helpers.
+4. **Hindi coverage.**
 
 `npm run build:web` type-checks and exports the app. Field accuracy is not covered by these
 checks. It needs consented recordings measured by hand in parallel.

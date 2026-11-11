@@ -37,7 +37,6 @@ const SKIP_FILES = new Set([
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",
-  "app/assess/session/page.tsx",
 ]);
 /** Strings that are intentionally the same in both languages, or are not UI text. */
 const SAME = new Set([

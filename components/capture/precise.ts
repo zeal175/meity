@@ -1,6 +1,7 @@
 "use client";
 
 import type { PreciseFrame } from "@/lib/tests/types";
+import { ANCHOR, type GreyFrame } from "@/lib/vision/anchor";
 import type { FrameTick } from "@/lib/vision/frames";
 import { poseBox, poseCentre } from "@/lib/vision/filters";
 import { clamp, dist } from "@/lib/vision/geometry";
@@ -108,6 +109,28 @@ export function greyPatch(video: HTMLVideoElement, rect: Rect, frameW: number, f
     const data = new Uint8ClampedArray(w * h);
     for (let i = 0, j = 0; i < data.length; i++, j += 4) data[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
     return { x, y, width: w, height: h, data };
+  } catch {
+    return null;
+  }
+}
+
+let anchorCanvas: HTMLCanvasElement | null = null;
+
+/** The whole frame in grey at work size (lib/vision/anchor.ts), for finding the marks again. */
+export function greyFrame(video: HTMLVideoElement, frameW: number, frameH: number): GreyFrame | null {
+  const k = Math.min(1, ANCHOR.workLongSide / Math.max(frameW, frameH));
+  const w = Math.round(frameW * k);
+  const h = Math.round(frameH * k);
+  if (!w || !h) return null;
+  anchorCanvas = sized(anchorCanvas, w, h);
+  const g = anchorCanvas.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  try {
+    g.drawImage(video, 0, 0, w, h);
+    const rgba = g.getImageData(0, 0, w, h).data;
+    const data = new Uint8ClampedArray(w * h);
+    for (let i = 0, j = 0; i < data.length; i++, j += 4) data[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    return { width: w, height: h, data, scale: w / frameW };
   } catch {
     return null;
   }

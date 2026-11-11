@@ -5,9 +5,10 @@ import { createPortal } from "react-dom";
 import { walkthroughView } from "@/lib/capture/walkthrough";
 import { classifyDevice } from "@/lib/device";
 import { warmGeo } from "@/lib/geo";
-import { useT } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { startClip, type ClipRecorder } from "@/lib/media";
-import { emptyCalibration, formatReading, isComplete, type Calibration } from "@/lib/tests/calibration";
+import { deviceHealth, watchCaptureKeys, type DeviceHealth } from "@/lib/native";
+import { dropPoints, emptyCalibration, formatReading, isComplete, lineKey, markKey, type Calibration } from "@/lib/tests/calibration";
 import type { CapturePlan, PlanContext } from "@/lib/tests/plans";
 import { recaptureOutcome, type Analyzer, type Check, type LiveView, type Outcome, type Painter, type PreciseFrame } from "@/lib/tests/types";
 import { beep, countdown, silence, TONES, unlockAudio, vibrate } from "@/lib/vision/audio";
@@ -36,10 +37,13 @@ import {
 } from "@/lib/vision/nativePose";
 import { AthletePipeline } from "@/lib/vision/pipeline";
 import { getPoseEngine, releasePoseEngine, releasePoseEngines, type Delegate, type PoseEngine } from "@/lib/vision/runtime";
-import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
+import { keepAwake, motionNeedsPermission, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
+import { ANCHOR } from "@/lib/vision/anchor";
+import { prepareVoice, say, unlockVoice } from "@/lib/vision/speech";
 import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
 import { LiveEngine } from "./liveEngine";
+import { MarkKeeper, type Follow } from "./markKeeper";
 import { canvasPainter, drawCalibration, drawSkeleton } from "./overlay";
 import { liveSource, preciseLook } from "./precise";
 
@@ -70,6 +74,10 @@ interface Props {
   announcement?: string;
   /** Calibration from the previous attempt in this session (same setup, same phone position). */
   initialCalibration?: Calibration | null;
+  /** Another attempt in the same setup: go straight to the ready screen if the marks still hold. */
+  resume?: boolean;
+  /** Which attempt this is and the best so far, shown on the camera. */
+  progress?: { attempt: number; of: number; best: string | null };
   onClose: () => void;
   onResult: (result: CaptureResult) => void;
 }
@@ -80,6 +88,18 @@ interface RingFrame {
 }
 
 const ANNOUNCE_MS = 4000;
+/** The press on the start button shakes a phone on a stand: this long passes before it is judged. */
+const PRESS_SHAKE_MS = 250;
+/** Time for "Ready" to be said before the countdown's first tick. */
+const READY_LEAD_MS = 900;
+/** From "Ready" to "Go" on the tests that start on the runner's first movement. */
+const READY_TO_GO_MS = 1600;
+/** A remote's button can bounce, or send a press twice. */
+const KEY_DEBOUNCE_MS = 800;
+const HEALTH_EVERY_MS = 20_000;
+/** Android's thermal status: moderate is where phones begin to slow down. */
+const THERMAL_MODERATE = 2;
+const LOW_BATTERY_PCT = 20;
 /**
  * Setup and marking screens measure nothing, so the pose model runs ten times a second there
  * instead of on every frame: the screen stays responsive on budget phones and the phone is not
@@ -106,10 +126,12 @@ export function CaptureScreen({
   recordClip = false,
   announcement,
   initialCalibration = null,
+  resume = false,
+  progress,
   onClose,
   onResult,
 }: Props) {
-  const t = useT();
+  const { t, lang } = useI18n();
   const source: "camera" | "file" = file ? "file" : "camera";
   const steps = plan.calibration;
 
@@ -133,6 +155,13 @@ export function CaptureScreen({
   const [goFlash, setGoFlash] = useState(false);
   const [flash, setFlash] = useState<"good" | "bad" | null>(null);
   const [tilt, setTilt] = useState<Tilt>(NO_TILT);
+  /** Null: this phone has no gyroscope to tell by. */
+  const [steady, setSteady] = useState<boolean | null>(null);
+  /** Bumped when iOS allows the motion sensors, so listening starts again. */
+  const [motionAllowed, setMotionAllowed] = useState(0);
+  /** Saved marks that cannot be checked against the picture: the coach decides. */
+  const [savedChoice, setSavedChoice] = useState(false);
+  const [health, setHealth] = useState<DeviceHealth | null>(null);
   const [light, setLight] = useState<number | null>(null);
   const [fps, setFps] = useState(0);
   const [portrait, setPortrait] = useState(false);
@@ -225,12 +254,27 @@ export function CaptureScreen({
   const tiltRef = useRef<Tilt>(NO_TILT);
   const facingRef = useRef<"environment" | "user">("environment");
   const profileRef = useRef<ReturnType<typeof classifyDevice> | null>(null);
+  /** Keeps the marks on their spots as the phone moves, and stops an attempt if it does. */
+  const keeperRef = useRef<MarkKeeper | null>(null);
+  /** The first end of a line that is waiting for its second tap. */
+  const lineStartKeyRef = useRef<string | null>(null);
+  const beginningRef = useRef(false);
+  const resumedRef = useRef(false);
+  /** Set once "Ready" and "Go" have been started on a test that waits for the runner. */
+  const cuedRef = useRef(false);
+  /** Starts the attempt if it can start now: a volume key or remote lands here. */
+  const startKeyRef = useRef<() => void>(() => undefined);
 
   contextRef.current = context;
   onResultRef.current = onResult;
   onCloseRef.current = onClose;
   facingRef.current = facing;
   nativeOnRef.current = native;
+  if (!keeperRef.current && !file) keeperRef.current = new MarkKeeper(initialCalibration);
+  /** Only the live rear camera has the picture and the lens the marks are followed with. */
+  const followsMarks = source === "camera" && !native && facing === "environment" && plan.calibration.length > 0;
+  const followsRef = useRef(followsMarks);
+  followsRef.current = followsMarks;
   if (!profileRef.current) profileRef.current = classifyDevice();
   const profile = profileRef.current;
   /** Until this phone is timed (LiveEngine), the device class guesses the delegate. */
@@ -584,6 +628,46 @@ export function CaptureScreen({
     });
   }, [plan.level, source]);
 
+  // ---------- how the phone is turned ----------
+  useEffect(() => {
+    if (source !== "camera") return;
+    return keeperRef.current?.watch();
+  }, [source, motionAllowed]);
+
+  // ---------- voice, remote and the phone's condition ----------
+  useEffect(() => {
+    if (source === "camera") void prepareVoice(lang);
+  }, [source, lang]);
+
+  const cameraUp = stage !== "opening" && stage !== "error";
+  useEffect(() => {
+    if (source !== "camera" || !cameraUp) return;
+    let stopped = false;
+    const read = () => {
+      void deviceHealth().then((next) => {
+        if (!stopped) setHealth(next);
+      });
+    };
+    read();
+    const id = window.setInterval(read, HEALTH_EVERY_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [source, cameraUp]);
+
+  // Only on the ready screen: at any other time these keys do what they usually do.
+  useEffect(() => {
+    if (source !== "camera" || stage !== "ready") return;
+    let last = -Infinity;
+    return watchCaptureKeys(() => {
+      const now = performance.now();
+      if (now - last < KEY_DEBOUNCE_MS) return;
+      last = now;
+      startKeyRef.current();
+    });
+  }, [source, stage]);
+
   // ---------- drawing ----------
   const draw = useCallback(() => {
     const canvas = overlayRef.current;
@@ -598,7 +682,17 @@ export function CaptureScreen({
     if (tracked.athlete) drawSkeleton(painter, tracked.athlete, "good");
     const tick = lastTickRef.current;
     if (analyzerRef.current?.draw && tick) analyzerRef.current.draw(painter, tick.t);
-    drawCalibration(painter, plan.calibration, calibrationRef.current, lineStartRef.current);
+    const keeper = followsRef.current && tick ? keeperRef.current : null;
+    const startKey = lineStartKeyRef.current;
+    // The marks go with the picture on screen now, which is newer than the frame the model just
+    // finished: drawn at that frame's time, they trailed the picture by the model's run time.
+    const shownAt = performance.now();
+    drawCalibration(
+      painter,
+      plan.calibration,
+      keeper ? keeper.live(calibrationRef.current, shownAt) : calibrationRef.current,
+      lineStartRef.current ? ((keeper && startKey ? keeper.where(startKey, shownAt) : null) ?? lineStartRef.current) : null,
+    );
   }, [plan.calibration]);
 
   const refit = useCallback(() => {
@@ -656,6 +750,7 @@ export function CaptureScreen({
   const finish = useCallback(async () => {
     if (finishingRef.current) return;
     finishingRef.current = true;
+    keeperRef.current?.disarm();
     countdownRef.current?.cancel();
     countdownRef.current = null;
     go("finishing");
@@ -680,11 +775,13 @@ export function CaptureScreen({
     const keyFrame = renderKeyFrame(still, ringRef.current, keyAt, analyzer, trackedRef.current.athlete);
     const clip = await stopRecorder();
     video?.pause();
-    onResultRef.current({ outcome, keyFrame, clip, source, calibration: calibrationRef.current });
+    const keeper = followsRef.current ? keeperRef.current : null;
+    onResultRef.current({ outcome, keyFrame, clip, source, calibration: keeper ? keeper.withAnchors(calibrationRef.current) : calibrationRef.current });
   }, [go, plan.code, source, stopRecorder, t]);
 
   const cancelRun = useCallback(
     (message = "") => {
+      keeperRef.current?.disarm();
       countdownRef.current?.cancel();
       countdownRef.current = null;
       silence();
@@ -722,6 +819,8 @@ export function CaptureScreen({
       setStepIndex(0);
       setLineStart(null);
       lineStartRef.current = null;
+      lineStartKeyRef.current = null;
+      setSavedChoice(false);
       if (BUSY.has(stageStateRef.current)) cancelRun(t("The phone was turned during the attempt. Mark the setup again and restart."));
       if (steps.length && stageStateRef.current === "ready") go("calibrate");
     }
@@ -729,6 +828,24 @@ export function CaptureScreen({
     const frames = framesRef.current;
     frames.push(now);
     while (frames.length && now - frames[0] > 2000) frames.shift();
+
+    // The marks follow the phone; during an attempt, the phone must not move at all.
+    const keeper = followsRef.current ? keeperRef.current : null;
+    if (keeper) {
+      keeper.size(tick.width, tick.height);
+      const stageNow = stageStateRef.current;
+      if (stageNow === "setup" || stageNow === "calibrate" || stageNow === "ready") {
+        const seen = trackedRef.current;
+        applyFollow(keeper.follow(video, tick, calibrationRef.current, seen.athlete ? [seen.athlete, ...seen.others] : seen.others, stageNow === "ready", now));
+      } else if (stageNow !== "finishing" && BUSY.has(stageNow) && keeper.moved(video, tick, now)) {
+        cancelRun(t("The phone moved during the attempt. Check the marks and start again."));
+        beep(TONES.bad);
+        vibrate([80, 60, 80]);
+        say(t("Phone moved"), lang);
+        draw();
+        return;
+      }
+    }
 
     // Setup and marking screens: the model runs ten times a second (IDLE_POSE_MS), the overlay
     // (marks, loupe aim) on every frame. The native camera paces itself (the rate effect).
@@ -853,13 +970,14 @@ export function CaptureScreen({
         level: source === "camera" && tiltNow.available ? { pitch: tiltNow.pitch, roll: tiltNow.roll } : null,
       });
       for (const event of analyzer.drainEvents()) {
+        // A buzz can nudge a propped-up phone off its marks mid-attempt: only tests without marks buzz.
         if (event.ok) {
           beep(TONES.good);
-          vibrate(35);
+          if (!followsRef.current) vibrate(35);
           setFlash("good");
         } else {
           beep(TONES.bad);
-          vibrate([40, 50, 40]);
+          if (!followsRef.current) vibrate([40, 50, 40]);
           setFlash("bad");
         }
       }
@@ -875,9 +993,18 @@ export function CaptureScreen({
         }
       }
       if (current === "running" && startedRef.current) {
+        // The clock starts at the runner's first movement; these words tell the starter when to send them.
+        if (plan.cue === "ready-go" && !cuedRef.current && analyzer.readyForGo?.()) {
+          cuedRef.current = true;
+          readyThenGo();
+        }
         const maxed = startedAtRef.current != null && tick.t - startedAtRef.current > plan.maxMs;
         if (analyzer.finished || maxed) {
-          if (plan.start === "countdown") beep(TONES.stop);
+          if (plan.start === "countdown") {
+            beep(TONES.stop);
+            say(t("Stop"), lang);
+            if (!followsRef.current) vibrate(120);
+          }
           void finish();
         }
       }
@@ -889,6 +1016,7 @@ export function CaptureScreen({
       // Small changes in light do not render the screen again (the chip only cares about the limits).
       const luma = nat ? nat.luma : meanLuma(video);
       setLight((prev) => (prev != null && luma != null && Math.abs(prev - luma) < 4 ? prev : luma));
+      setSteady(keeperRef.current?.steady(now) ?? null);
       const tickFps = frames.length > 1 ? Math.round(((frames.length - 1) * 1000) / Math.max(1, frames[frames.length - 1] - frames[0])) : 0;
       const work = workRef.current;
       const workMs = work.length ? work.reduce((a, b) => a + b, 0) / work.length : 0;
@@ -1007,6 +1135,9 @@ export function CaptureScreen({
       setFacing(next);
       // Remount <video> before attach — reusing an element that was mirrored leaves letterbox.
       setCameraKey((key) => key + 1);
+      keeperRef.current?.clear();
+      lineStartKeyRef.current = null;
+      setSavedChoice(false);
       // Wall / tape marks are in the previous camera's pixels; ask for a fresh set-up when needed.
       if (steps.length) {
         setStepIndex(0);
@@ -1160,6 +1291,11 @@ export function CaptureScreen({
     setNotice("");
     beep(TONES.mark);
     vibrate(15);
+    const keeper = followsRef.current ? keeperRef.current : null;
+    const tick = lastTickRef.current;
+    const remember = (key: string, point: Vec) => {
+      if (keeper && tick) keeper.tap(key, point, video, tick);
+    };
     const base = calibrationRef.current.width ? calibrationRef.current : emptyCalibration(video.videoWidth, video.videoHeight);
     if (step.kind === "mark") {
       const raw = Number(String(values[step.id] ?? "").replace(",", "."));
@@ -1168,20 +1304,57 @@ export function CaptureScreen({
         return;
       }
       const value = Number.isFinite(raw) && String(values[step.id] ?? "").trim() !== "" ? (step.unit === "m" ? raw * 100 : raw) : step.value ?? 0;
+      remember(markKey(step.id), p);
       const next = { ...base, marks: { ...base.marks, [step.id]: { x: p.x, y: p.y, value } } };
       setCal(next);
       advance(next);
     } else if (!lineStartRef.current) {
+      const key = lineKey(step.id, "a");
+      remember(key, p);
+      lineStartKeyRef.current = key;
       setLineStart(p);
       lineStartRef.current = p;
     } else {
-      const next = { ...base, lines: { ...base.lines, [step.id]: { a: lineStartRef.current, b: p } } };
+      remember(lineKey(step.id, "b"), p);
+      // The phone may have turned between the two taps: the first end is where it is now.
+      const a = (keeper && tick ? keeper.where(lineKey(step.id, "a"), performance.now()) : null) ?? lineStartRef.current;
+      const next = { ...base, lines: { ...base.lines, [step.id]: { a, b: p } } };
       setCal(next);
       setLineStart(null);
       lineStartRef.current = null;
+      lineStartKeyRef.current = null;
       advance(next);
     }
     draw();
+  }
+
+  /** What the last look at the picture found out about the marks. */
+  function applyFollow(result: Follow | null) {
+    if (!result) return;
+    if (result.commit) setCal(result.commit);
+    if (result.lost) {
+      const next = dropPoints(calibrationRef.current, result.lost);
+      setCal(next);
+      setLineStart(null);
+      lineStartRef.current = null;
+      lineStartKeyRef.current = null;
+      setStepIndex(Math.max(0, steps.findIndex((s) => (s.kind === "mark" ? !(s.id in next.marks) : !(s.id in next.lines)))));
+      setNotice(t("A mark could not be found after the phone moved. Tap it again."));
+      if (stageStateRef.current === "ready") go("calibrate");
+    }
+    if (result.saved === "changed") {
+      const video = videoRef.current;
+      setCal(emptyCalibration(video?.videoWidth ?? 0, video?.videoHeight ?? 0));
+      setStepIndex(0);
+      setNotice(t("The picture has changed since these marks were saved. Mark the setup again."));
+      if (stageStateRef.current === "ready") go("calibrate");
+    } else if (result.saved === "unknown") {
+      if (stageStateRef.current === "setup" && isComplete(steps, calibrationRef.current)) setSavedChoice(true);
+    }
+    if (result.saved && result.saved !== "unknown" && resume && !resumedRef.current && stageStateRef.current === "setup") {
+      resumedRef.current = true;
+      void openSetup();
+    }
   }
 
   function advance(next: Calibration) {
@@ -1197,6 +1370,8 @@ export function CaptureScreen({
   function undo() {
     setNotice("");
     if (lineStartRef.current) {
+      if (lineStartKeyRef.current) keeperRef.current?.forget(lineStartKeyRef.current);
+      lineStartKeyRef.current = null;
       setLineStart(null);
       lineStartRef.current = null;
       draw();
@@ -1204,6 +1379,7 @@ export function CaptureScreen({
     }
     const placed = [...steps].reverse().find((s) => (s.kind === "mark" ? s.id in calibration.marks : s.id in calibration.lines));
     if (!placed) return;
+    keeperRef.current?.forget(markKey(placed.id), lineKey(placed.id, "a"), lineKey(placed.id, "b"));
     const next: Calibration = {
       ...calibration,
       marks: Object.fromEntries(Object.entries(calibration.marks).filter(([id]) => id !== placed.id)),
@@ -1217,6 +1393,9 @@ export function CaptureScreen({
 
   function recalibrate() {
     const video = videoRef.current;
+    keeperRef.current?.clear();
+    lineStartKeyRef.current = null;
+    setSavedChoice(false);
     setCal(emptyCalibration(video?.videoWidth ?? 0, video?.videoHeight ?? 0));
     setStepIndex(0);
     setLineStart(null);
@@ -1239,9 +1418,17 @@ export function CaptureScreen({
   }
 
   // ---------- start ----------
+  /** iOS allows the motion sensors only in answer to a tap, so this comes first in a tap's work. */
+  function askForMotion() {
+    if (source !== "camera" || !motionNeedsPermission()) return;
+    void requestTiltPermission().then((allowed) => {
+      if (allowed) setMotionAllowed((n) => n + 1);
+    });
+  }
+
   async function openSetup() {
+    askForMotion();
     await unlockAudio();
-    if (plan.level) void requestTiltPermission();
     if (steps.length && !isComplete(steps, calibrationRef.current)) {
       const first = steps.findIndex((s) => (s.kind === "mark" ? !(s.id in calibration.marks) : !(s.id in calibration.lines)));
       setStepIndex(Math.max(0, first));
@@ -1251,15 +1438,71 @@ export function CaptureScreen({
     }
   }
 
+  /**
+   * Waits for the press on the button to die away, puts the marks where the picture now shows them
+   * and arms the guard. False: the coach went somewhere else in the meantime.
+   */
+  async function holdStill(video: HTMLVideoElement): Promise<boolean> {
+    const keeper = followsRef.current ? keeperRef.current : null;
+    if (!keeper) return true;
+    const sleep = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
+    await sleep(PRESS_SHAKE_MS);
+    if (stageStateRef.current !== "ready") return false;
+    if (!keeper.settled(performance.now())) {
+      setNotice(t("Hold the phone still…"));
+      const deadline = performance.now() + ANCHOR.settleWaitMs;
+      while (!keeper.settled(performance.now()) && performance.now() < deadline) {
+        await sleep(50);
+        if (stageStateRef.current !== "ready") return false;
+      }
+      setNotice("");
+    }
+    const tick = lastTickRef.current;
+    if (!tick) return true;
+    const moved = keeper.refresh(video, tick, calibrationRef.current);
+    if (moved) {
+      setCal(moved);
+      buildAnalyzer();
+    }
+    keeper.arm(performance.now());
+    return true;
+  }
+
   async function begin() {
+    if (beginningRef.current) return;
+    beginningRef.current = true;
+    try {
+      await startAttempt();
+    } finally {
+      beginningRef.current = false;
+    }
+  }
+
+  /** "Ready", then "Go": the tones work even where the phone has no voice for the language. */
+  function readyThenGo() {
+    beep(TONES.tick);
+    say(t("Ready"), lang);
+    const timer = window.setTimeout(() => {
+      if (stageStateRef.current !== "running") return;
+      beep(TONES.go);
+      say(t("Go"), lang);
+      setGoFlash(true);
+    }, READY_TO_GO_MS);
+    countdownRef.current = { cancel: () => window.clearTimeout(timer) };
+  }
+
+  async function startAttempt() {
+    unlockVoice();
     await unlockAudio();
     const video = videoRef.current;
     if (!video) return;
     setNotice("");
+    if (source === "camera" && !(await holdStill(video))) return;
     // Keep an analyzer that has been watching the setup (it learns the start pose), but never reuse one.
     if (!analyzerRef.current || startedRef.current) buildAnalyzer();
     finishingRef.current = false;
     startedRef.current = false;
+    cuedRef.current = false;
     goTimeRef.current = null;
     ringRef.current = [];
     ringIndexRef.current = 0;
@@ -1304,6 +1547,12 @@ export function CaptureScreen({
 
     if (plan.start === "countdown") {
       go("countdown");
+      setCountLeft(null);
+      // The word comes first, so it does not talk over the ticks the athlete is timing from.
+      if (say(t("Ready"), lang)) {
+        await new Promise((done) => window.setTimeout(done, READY_LEAD_MS));
+        if (stageStateRef.current !== "countdown") return;
+      }
       setCountLeft(3);
       const run = countdown(3, (left) => {
         if (stageStateRef.current !== "countdown") return;
@@ -1311,6 +1560,8 @@ export function CaptureScreen({
         if (left === 0) {
           setGoFlash(true);
           go("running");
+          say(t("Go"), lang);
+          if (!followsRef.current) vibrate(120);
         }
       });
       countdownRef.current = run;
@@ -1324,6 +1575,15 @@ export function CaptureScreen({
   function skipAnnounce() {
     announceDoneRef.current?.();
   }
+
+  // Another attempt with nothing to re-check (no marks on this test): straight to the ready screen.
+  useEffect(() => {
+    if (!resume || stage !== "setup" || resumedRef.current || followsMarks) return;
+    resumedRef.current = true;
+    void openSetup();
+    // Runs when the stage arrives at setup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume, stage, followsMarks]);
 
   if (!mounted) return null;
 
@@ -1345,8 +1605,14 @@ export function CaptureScreen({
             : { id: "level", label: "Phone level", ok: null },
         ]
       : []),
+    ...(steady != null && source === "camera" ? [{ id: "steady", label: steady ? "Phone steady" : "Phone moving", ok: steady }] : []),
     { id: "light", label: light != null && light <= 45 ? "Too dark" : light != null && light >= 230 ? "Too bright" : "Light", ok: lightOk },
     ...(plan.pose ? [{ id: "speed", label: fps ? "{fps} fps" : "Speed", params: { fps }, ok: speedOk }] : []),
+    // These two appear only when there is something to do about them.
+    ...(health?.thermal != null && health.thermal >= THERMAL_MODERATE ? [{ id: "heat", label: "Phone hot: rest it in the shade", ok: false }] : []),
+    ...(health?.battery != null && health.battery <= LOW_BATTERY_PCT && !health.charging
+      ? [{ id: "battery", label: "Battery {n}%", params: { n: health.battery }, ok: false }]
+      : []),
   ];
   const wrongWay =
     source === "camera" &&
@@ -1354,6 +1620,9 @@ export function CaptureScreen({
   const running = stage === "running" || stage === "countdown" || stage === "announce";
   const analyzerReady = analyzerVersion >= 0 && !!analyzerRef.current;
   const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady && !wrongWay;
+  startKeyRef.current = () => {
+    if (canStart) void begin();
+  };
   // The native path runs the rear camera only.
   const canFlip =
     source === "camera" && !native && !switching && stage !== "opening" && stage !== "error" && stage !== "finishing" && !running;
@@ -1499,6 +1768,12 @@ export function CaptureScreen({
         </button>
         <div className="capture-title">
           <p>{title}</p>
+          {progress ? (
+            <strong className="capture-progress-line">
+              {t("Attempt {n} of {total}", { n: progress.attempt, total: progress.of })}
+              {progress.best ? ` · ${t("Best {value}", { value: progress.best })}` : ""}
+            </strong>
+          ) : null}
           <span>
             {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
             {native
@@ -1591,6 +1866,7 @@ export function CaptureScreen({
         </div>
       ) : null}
 
+      {stage === "countdown" && countLeft == null ? <div className="capture-count is-go">{t("Ready")}</div> : null}
       {stage === "countdown" && countLeft != null && countLeft > 0 ? (
         <div className="capture-count" aria-live="assertive" key={countLeft}>
           {countLeft}
@@ -1664,13 +1940,42 @@ export function CaptureScreen({
         <div className="capture-setupbar">
           <div className="capture-setupbar-text">
             <p className="capture-card-kicker">{t("Set up")}</p>
-            <p>{t(plan.placement)}</p>
+            <p>
+              {savedChoice && calibrated
+                ? t("These marks were saved earlier and cannot be checked against the picture. Keep them only if the phone has not moved.")
+                : t(plan.placement)}
+            </p>
             {fileNote ? <p className="capture-warn">{fileNote}</p> : null}
             {modelState === "failed" ? <p className="capture-warn">{t("The pose model did not load on this phone. Close and enter the result by hand.")}</p> : null}
           </div>
-          <button className="cam-primary" type="button" onClick={() => void openSetup()}>
-            {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
-          </button>
+          {savedChoice && calibrated ? (
+            <div className="capture-setupbar-actions">
+              <button
+                className="cam-text"
+                type="button"
+                onClick={() => {
+                  askForMotion();
+                  recalibrate();
+                }}
+              >
+                {t("Mark again")}
+              </button>
+              <button
+                className="cam-primary"
+                type="button"
+                onClick={() => {
+                  setSavedChoice(false);
+                  void openSetup();
+                }}
+              >
+                {t("Keep marks")}
+              </button>
+            </div>
+          ) : (
+            <button className="cam-primary" type="button" onClick={() => void openSetup()}>
+              {steps.length && !calibrated ? t("Mark the setup") : t("Continue")}
+            </button>
+          )}
         </div>
       ) : null}
 

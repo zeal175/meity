@@ -133,7 +133,7 @@ export const PROTOCOLS: Protocol[] = [
     valid: ["Knees fully extended and flat", "Palms down, fingertips aligned", "Furthest point held for 2 seconds"],
     invalid: ["Knees bent", "Bouncing or jerky reach", "Furthest point not held for 2 seconds"],
     framing:
-      "Side view at floor level, 2 m away, landscape. You tap two tape readings once. The app reads the fingertips along the tape and keeps the furthest point held steady for 2 seconds with the knee straight.",
+      "Side view from about 1 m up and 2 m away, landscape. You tap two tape readings once. The app reads the fingertips along the tape and keeps the furthest point held steady for 2 seconds with the knee straight.",
   },
   {
     code: "vertical-jump",
@@ -253,7 +253,7 @@ export const PROTOCOLS: Protocol[] = [
     valid: ["A hand touches the line at each of the three turns", "Four complete legs"],
     invalid: ["Missed line touch", "Did not cross the start line at the finish"],
     framing:
-      "One phone, side-on, both lines in view, landscape. You tap the two lines. The app times from GO, checks a hand touch at each turn, and stops when the torso crosses the start line on the fourth leg.",
+      "One phone, side-on, both lines in view, landscape. You tap the two lines. The app times from GO, checks a hand touch at each turn, and stops when the torso crosses the start line on the fourth leg. When two athletes run together it times the one nearest the phone; time the other with a stopwatch and enter it by hand.",
   },
   {
     code: "sit-ups",
@@ -300,7 +300,7 @@ export const PROTOCOLS: Protocol[] = [
     valid: ["Full 800 m completed"],
     invalid: ["Did not finish", "Cut the course"],
     framing:
-      "Coach timer: start on the signal, tap each lap, and the clock stops on the last lap. Or GPS: the athlete carries the phone and the app stops at 800 m.",
+      "Coach timer: start on the signal, tap each lap, and the clock stops on the last lap.",
   },
 ];
 
@@ -384,11 +384,6 @@ export function bodyMassIndex(heightCm: number, weightKg: number): number | null
   if (heightCm <= 0 || weightKg <= 0) return null;
   const metres = heightCm / 100;
   return Math.round((weightKg / (metres * metres)) * 10) / 10;
-}
-
-/** Typed entry is a fallback everywhere except where the protocol relies on the app's own timing or tape read. */
-export function allowsManualEntry(code: TestCode): boolean {
-  return code !== "sit-reach" && code !== "shuttle";
 }
 
 export function scoringLabel(protocol: Protocol): string {
@@ -492,6 +487,23 @@ export function parseMeasurement(raw: string, protocol: Protocol): number | null
   if (protocol.code === "shuttle") return value >= 6 && value <= 30 ? roundTo(value, protocol.precision) : null;
   if (value < protocol.min || value > 100000) return null;
   return roundTo(value, protocol.precision);
+}
+
+/** A vertical jump typed by hand: the score is jump reach minus standing reach, on the wall's scale. */
+export function parseReachPair(standing: string, jump: string): { value: number; standingCm: number; jumpCm: number } | { error: string } {
+  const read = (raw: string) => {
+    const text = raw.trim().replace(",", ".");
+    const value = text ? Number(text) : NaN;
+    // The wall is marked to 3.50 m.
+    return Number.isFinite(value) && value >= 50 && value <= 350 ? value : null;
+  };
+  const standingCm = read(standing);
+  const jumpCm = read(jump);
+  if (standingCm == null || jumpCm == null) return { error: "Enter both reaches in centimetres." };
+  if (jumpCm <= standingCm) return { error: "The jump reach must be higher than the standing reach." };
+  const value = parseMeasurement(String(jumpCm - standingCm), PROTOCOLS.find((item) => item.code === "vertical-jump")!);
+  if (value == null) return { error: "Check the two reaches: the jump is too high to be right." };
+  return { value, standingCm, jumpCm };
 }
 
 export function deviceLabel(): string {

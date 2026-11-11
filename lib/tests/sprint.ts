@@ -46,6 +46,11 @@ export const SPRINT = {
   maxRunMs: 15_000,
   secondRunnerFrames: 5,
   minSeconds: 3.3,
+  /**
+   * Share of the whole picture changing between two frames above which the camera itself moved:
+   * a runner 20 m away changes well under 1% of it, a hand-held pan a third or more.
+   */
+  shakeEnergy: 0.15,
 } as const;
 
 type Phase = "wait" | "set" | "run" | "done";
@@ -90,6 +95,8 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
   let leftFrame = false;
   let secondRunner = 0;
   let falseStarts = 0;
+  /** Frames, and frames where the camera moved, before the start and during the run. */
+  const shake = { before: 0, beforeMoved: 0, run: 0, runMoved: 0 };
   let cue: Cue | null = null;
   const events: TestEvent[] = [];
   const pending: TestEvent[] = [];
@@ -190,6 +197,14 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
       if (!running) {
         lastFrameT = t;
         return;
+      }
+      const moved = m.energy > SPRINT.shakeEnergy;
+      if (phase === "run") {
+        shake.run += 1;
+        if (moved) shake.runMoved += 1;
+      } else if (phase !== "done") {
+        shake.before += 1;
+        if (moved) shake.beforeMoved += 1;
       }
 
       if (phase === "wait") {
@@ -305,6 +320,9 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
     drainEvents() {
       return pending.splice(0, pending.length);
     },
+    readyForGo() {
+      return phase === "set";
+    },
     get finished() {
       return finished;
     },
@@ -313,8 +331,21 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
       const duration = armedT == null ? 0 : Math.round(t - armedT);
       if (!ok) return recaptureOutcome("The start and finish lines are missing. Tap both ends of each line.", SPRINT_MODEL, duration);
       if (onsetT == null) {
+        const cameraMoved = shake.before >= 10 && shake.beforeMoved > shake.before * 0.3;
         return recaptureOutcome(
-          phase === "wait" ? "The runner was never still behind the line, so the first movement could not be timed." : "No start was seen.",
+          cameraMoved
+            ? "The camera moved. Put the phone on a stand and keep it still."
+            : phase === "wait"
+              ? "The runner was never still behind the line, so the first movement could not be timed."
+              : "No start was seen.",
+          SPRINT_MODEL,
+          duration,
+          events,
+        );
+      }
+      if (shake.run >= 5 && shake.runMoved > shake.run * 0.15) {
+        return recaptureOutcome(
+          "The camera moved during the run, so the time cannot be trusted. Put the phone on a stand and keep it still.",
           SPRINT_MODEL,
           duration,
           events,

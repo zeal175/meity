@@ -11,7 +11,7 @@
     "prebuild:web": "node scripts/sync-mediapipe.mjs",
     "build:web": "next build",
     "start": "next start",
-    "check": "tsx scripts/check.ts && tsx scripts/check-analyzers.ts && tsx scripts/check-i18n.ts",
+    "check": "tsx scripts/check.ts && tsx scripts/check-analyzers.ts && tsx scripts/check-anchor.ts && tsx scripts/check-i18n.ts",
     "typecheck": "tsc --noEmit",
     "mobile:sync": "npm run build:web && npx cap sync",
     "mobile:android": "npm run mobile:sync && npx cap open android",

@@ -9,13 +9,13 @@ import { cameraConstraints, classifyDevice, motionThreshold, poseBudget, summari
 import {
   ageGroup,
   ageYears,
-  allowsManualEntry,
   bodyMassIndex,
   formatMeasurement,
   formatResult,
   getProtocol,
   isMinor,
   parseMeasurement,
+  parseReachPair,
   pickBest,
   resolveVariant,
   scoringLabel,
@@ -80,8 +80,13 @@ assert(parseMeasurement("3:75", P("endurance")) === null, "800 m rejects 75 seco
 assert(parseMeasurement("4,94", P("medicine-ball")) === 4.94, "A decimal comma is read");
 assert(formatMeasurement(192.5, P("endurance")) === "3:12.5", "800 m shows m:ss.s");
 assert(scoringLabel(P("sprint-30")) === "2 trials, fastest counts", "Sprint scoring label");
-assert(!allowsManualEntry("sit-reach") && !allowsManualEntry("shuttle"), "Reach and shuttle rely on the app's own reading");
-assert(allowsManualEntry("medicine-ball") && allowsManualEntry("broad-jump"), "Throw and jump allow a tape fallback");
+{
+  const pair = parseReachPair("182", "225.4");
+  assert("value" in pair && pair.value === 43 && pair.standingCm === 182 && pair.jumpCm === 225.4, "Vertical jump by hand is jump reach minus standing reach");
+  assert("error" in parseReachPair("182", ""), "Vertical jump by hand needs both reaches");
+  assert("error" in parseReachPair("225", "182"), "A jump reach below the standing reach is refused");
+  assert("error" in parseReachPair("100", "300"), "A 2 m jump is refused");
+}
 
 // ---------- BMI ----------
 assert(bodyMassIndex(170, 68) === 23.5, "BMI uses height and weight");
