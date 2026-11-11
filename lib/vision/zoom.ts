@@ -86,6 +86,18 @@ export function squareAround(box: Box, width: number, height: number, pad = 1.6)
   return { x: Math.round(clamp(cx - s / 2, 0, width - s)), y: Math.round(clamp(cy - s / 2, 0, height - s)), s };
 }
 
+/** A crop for the native plugin to run (lib/vision/nativePose.ts). */
+export interface ZoomAsk {
+  square: Square;
+  /** True: the VIDEO follower, on every frame until the next ask. False: one IMAGE search. */
+  follow: boolean;
+}
+
+/** A crop the native plugin ran on a frame, poses already in frame pixels. */
+export interface ZoomLook extends ZoomAsk {
+  poses: Pose[];
+}
+
 export class ZoomAssist {
   private crop: Square | null = null;
   /**
@@ -142,6 +154,78 @@ export class ZoomAssist {
     this.lastMs = 0;
   }
 
+  // The native path (lib/vision/nativePose.ts) runs the crops in the plugin, on the same frame as
+  // the full-frame model. Per frame, in this order, it does what `step` does in one call:
+  // observe (the full-frame poses) → apply (the crop that ran on this frame, if any) → plan (the
+  // crop for the next frame). The search decision lands one frame later than on the WebView path;
+  // the pixels each model sees are the same.
+
+  /** The full-frame poses of this frame (they say whether anyone preferred is in view). */
+  observe(width: number, height: number, t: number, poses: Pose[]): void {
+    this.note(poses, width, height, t);
+  }
+
+  /**
+   * Folds the crop the plugin ran on this frame into the full-frame poses. A follow look that
+   * arrives after following stopped, or a search look while following, is ignored.
+   */
+  apply(look: ZoomLook, width: number, height: number, t: number, poses: Pose[]): Pose[] {
+    const cropPoses = look.poses;
+    let found: Pose | null = null;
+    if (look.follow && this.crop && this.target) {
+      found = this.match(cropPoses, this.target);
+      if (found) {
+        this.seenAt = t;
+        const preferred = this.prefer(found) >= this.want;
+        const box = poseBox(found);
+        this.target = {
+          c: poseCentre(found),
+          r: preferred ? bodyScale(found) : this.target.r,
+          box,
+          lyingBox: preferred ? box : this.target.lyingBox,
+          preferredAt: preferred ? t : this.target.preferredAt,
+        };
+        if (preferred) this.remember(found, t);
+        this.recentre(width, height);
+      }
+    } else if (!look.follow && !this.crop) {
+      let best = -Infinity;
+      for (const pose of cropPoses) {
+        if (!this.usable(pose, width, height)) continue;
+        const score = this.prefer(pose);
+        if (score >= this.want && score > best) {
+          best = score;
+          found = pose;
+        }
+      }
+      if (found) {
+        // Follow inside the square that found them; it moves only if they drift or outgrow it.
+        const box = poseBox(found);
+        this.target = { c: poseCentre(found), r: bodyScale(found), box, lyingBox: box, preferredAt: t };
+        this.seenAt = t;
+        this.crop = { ...look.square };
+        this.remember(found, t);
+        this.recentre(width, height);
+      }
+    }
+    return this.merge(found, poses);
+  }
+
+  /** The crop for the next frame: the followed square, a search square when one is due, or null. */
+  plan(width: number, height: number, t: number): ZoomAsk | null {
+    if (this.crop && this.target && (t - this.seenAt > this.lostAfterMs || t - this.target.preferredAt > this.staleAfterMs)) {
+      this.crop = null;
+      this.target = null;
+    }
+    if (this.crop) return { square: { ...this.crop }, follow: true };
+    if (t - this.lastPreferred >= this.graceMs && t - this.lastSearch >= this.searchEveryMs) {
+      this.lastSearch = t;
+      const squares = searchSquares(width, height);
+      return { square: squares[this.turn++ % squares.length], follow: false };
+    }
+    return null;
+  }
+
   /**
    * This frame's poses for the tracker: the full-frame ones plus the athlete found or followed in
    * a crop. A full-frame pose of the same person is dropped in favour of the closer look.
@@ -149,15 +233,7 @@ export class ZoomAssist {
    */
   step(source: CanvasImageSource, width: number, height: number, t: number, poses: Pose[], engines: ZoomEngines): Pose[] {
     this.lastMs = 0;
-    for (const p of poses) {
-      if (!this.usable(p, width, height)) continue;
-      if (this.prefer(p) >= this.want) {
-        this.lastPreferred = t;
-        this.remember(p, t);
-      } else if (this.atAnchor(p, t)) {
-        this.lastPreferred = t;
-      }
-    }
+    this.note(poses, width, height, t);
 
     let found: Pose | null = null;
     if (this.crop && this.target) {
@@ -203,6 +279,22 @@ export class ZoomAssist {
         this.recentre(width, height);
       }
     }
+    return this.merge(found, poses);
+  }
+
+  private note(poses: Pose[], width: number, height: number, t: number): void {
+    for (const p of poses) {
+      if (!this.usable(p, width, height)) continue;
+      if (this.prefer(p) >= this.want) {
+        this.lastPreferred = t;
+        this.remember(p, t);
+      } else if (this.atAnchor(p, t)) {
+        this.lastPreferred = t;
+      }
+    }
+  }
+
+  private merge(found: Pose | null, poses: Pose[]): Pose[] {
     if (!found) return poses;
     const box = poseBox(found);
     const c = poseCentre(found);

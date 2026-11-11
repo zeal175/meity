@@ -32,6 +32,8 @@ const SKIP_FILES = new Set([
   "lib/situps.ts",
   "lib/navMotion.ts",
   "lib/haptics.ts",
+  // Native pose plugin bridge: CSS and plugin option names, no UI text.
+  "lib/vision/nativePose.ts",
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",

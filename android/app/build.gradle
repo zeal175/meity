@@ -38,7 +38,12 @@ android {
     }
     sourceSets {
         debug {
-            if (nativePose) java.srcDirs += 'src/nativePose/java'
+            if (nativePose) {
+                java.srcDirs += 'src/nativePose/java'
+                // Blocks MediaPipe's usage-log uploads (see the comments in that manifest).
+                res.srcDirs += 'src/nativePose/res'
+                manifest.srcFile 'src/nativePose/AndroidManifest.xml'
+            }
         }
     }
     buildTypes {
@@ -79,17 +84,22 @@ dependencies {
     if (nativePose) {
         // tasks-vision 1.2.2 is the release the web app's npm @mediapipe/tasks-vision uses, so both
         // paths run the same graphs. Its optional LiteRT-LM dependency (an LLM runtime) is not needed.
-        // No camera-view: the plugin draws the preview on its own TextureView.
+        // No camera-view: the plugin draws the preview on its own TextureView. camera-video records
+        // the attempt clip when the capture screen asks for one.
         def cameraxVersion = '1.4.2'
         debugImplementation "androidx.camera:camera-core:$cameraxVersion"
         debugImplementation "androidx.camera:camera-camera2:$cameraxVersion"
         debugImplementation "androidx.camera:camera-lifecycle:$cameraxVersion"
+        debugImplementation "androidx.camera:camera-video:$cameraxVersion"
         debugImplementation('com.google.mediapipe:tasks-vision:1.2.2') {
             exclude group: 'com.google.ai.edge.litertlm'
             // guava's compile-time annotations (CLASS retention): nothing reads them at run time.
             exclude group: 'com.google.errorprone', module: 'error_prone_annotations'
             exclude group: 'com.google.j2objc', module: 'j2objc-annotations'
             exclude group: 'org.codehaus.mojo', module: 'animal-sniffer-annotations'
+            // transport-backend-cct stays: MediaPipe's RemoteLoggingClient loads CCTDestination
+            // directly, so without it every landmarker fails with NoClassDefFoundError. The
+            // nativePose manifest unregisters the backend instead, so nothing is uploaded.
         }
     }
 }

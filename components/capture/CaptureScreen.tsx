@@ -23,8 +23,19 @@ import {
 } from "@/lib/vision/frames";
 import { clamp, fitContain, fitCover, screenToVideo, type Fit } from "@/lib/vision/geometry";
 import { MotionSensor, type MotionSample } from "@/lib/vision/motion";
+import {
+  backendDelegate,
+  NativeCamera,
+  nativePoseFor,
+  nextBackend,
+  rectOf,
+  storeBackend,
+  storedBackend,
+  type NativeFrame,
+  type PoseBackend,
+} from "@/lib/vision/nativePose";
 import { AthletePipeline } from "@/lib/vision/pipeline";
-import { getPoseEngine, releasePoseEngine, type Delegate, type PoseEngine } from "@/lib/vision/runtime";
+import { getPoseEngine, releasePoseEngine, releasePoseEngines, type Delegate, type PoseEngine } from "@/lib/vision/runtime";
 import { keepAwake, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
 import { ZoomAssist, type ZoomEngines } from "@/lib/vision/zoom";
@@ -80,6 +91,12 @@ const IDLE_POSE_MS = 100;
  * second remake in one session moves it to the other delegate.
  */
 const PRECISE_FAILS = 3;
+/** The pose-backend switch (Android debug builds with the native plugin). Not translated: a test control. */
+const BACKEND_LABEL: Record<PoseBackend, string> = {
+  webview: "WebView",
+  "native-cpu": "Native CPU",
+  "native-gpu": "Native GPU",
+};
 
 export function CaptureScreen({
   plan,
@@ -134,6 +151,13 @@ export function CaptureScreen({
    *  video element that once had scaleX applied. */
   const [cameraKey, setCameraKey] = useState(0);
   const [fpsDismissed, setFpsDismissed] = useState(false);
+  /**
+   * Where the live pose model runs (lib/vision/nativePose.ts). Only Android debug shells built
+   * with the native plugin offer anything but the WebView, and only for the tests it is wired for.
+   */
+  const nativeOk = nativePoseFor(plan.code, source);
+  const [backend, setBackend] = useState<PoseBackend>(() => (nativeOk ? storedBackend() : "webview"));
+  const native = nativeOk && backend !== "webview";
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -192,7 +216,12 @@ export function CaptureScreen({
   const dropsRef = useRef<number[]>([]);
   const ringRef = useRef<RingFrame[]>([]);
   const ringIndexRef = useRef(0);
-  const onTickRef = useRef<(tick: FrameTick) => void>(() => undefined);
+  const onTickRef = useRef<(tick: FrameTick, nat?: NativeFrame) => void>(() => undefined);
+  /** The native camera session while the plugin owns the camera and runs the model. */
+  const nativeRef = useRef<NativeCamera | null>(null);
+  const nativeOnRef = useRef(false);
+  /** The header's frame line on the native path, so it is set only when it changes. */
+  const nativeMetaRef = useRef("");
   const tiltRef = useRef<Tilt>(NO_TILT);
   const facingRef = useRef<"environment" | "user">("environment");
   const profileRef = useRef<ReturnType<typeof classifyDevice> | null>(null);
@@ -201,6 +230,7 @@ export function CaptureScreen({
   onResultRef.current = onResult;
   onCloseRef.current = onClose;
   facingRef.current = facing;
+  nativeOnRef.current = native;
   if (!profileRef.current) profileRef.current = classifyDevice();
   const profile = profileRef.current;
   /** Until this phone is timed (LiveEngine), the device class guesses the delegate. */
@@ -277,7 +307,8 @@ export function CaptureScreen({
 
   // ---------- open the camera or the file ----------
   useEffect(() => {
-    if (!mounted) return;
+    // The native path opens its own camera (the effect below).
+    if (!mounted || native) return;
     const video = videoRef.current;
     if (!video) return;
     let cancelled = false;
@@ -358,9 +389,83 @@ export function CaptureScreen({
         URL.revokeObjectURL(objectUrl);
       }
     };
-    // Opening runs once per mount and source.
+    // Opening runs once per mount, source and pose backend.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, file]);
+  }, [mounted, file, native]);
+
+  // ---------- or the native camera (Android debug builds, docs/native-pose.md) ----------
+  // The plugin owns the camera: CameraX draws the preview under the transparent WebView and runs
+  // the pose model on each frame, which arrives in onTick as a NativeFrame.
+  useEffect(() => {
+    if (!mounted || !native) return;
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const pose = plan.pose;
+    const cam = new NativeCamera();
+    nativeRef.current = cam;
+    let cancelled = false;
+    let releaseWake: (() => void) | null = null;
+    const offError = cam.onError((message) => setNotice(message));
+    setModelState(pose ? "loading" : "off");
+    // The first native frame sets the fit and the size in the header.
+    fitSrcRef.current = { w: 0, h: 0 };
+    lastTickRef.current = null;
+    nativeMetaRef.current = "";
+    // Nothing runs in WASM while the plugin has the camera. The WebView path keeps its engines
+    // cached for the next test, each its own WASM heap: on a 3 GB phone that memory is needed.
+    preciseRef.current = null;
+    void releasePoseEngines();
+
+    (async () => {
+      try {
+        await cam.start({
+          facing: "environment",
+          model: "lite",
+          delegate: backendDelegate(backend),
+          numPoses: pose?.numPoses ?? 1,
+          // Setup screens: ten model runs a second, like IDLE_POSE_MS (the rate effect lifts it).
+          maxFps: 1000 / IDLE_POSE_MS,
+          rect: rectOf(stageEl),
+          zoom: !!pose?.prefer,
+          clip: recordClip,
+        });
+        if (cancelled) return;
+        facingRef.current = "environment";
+        setFacing("environment");
+        setModelState(pose ? "ready" : "off");
+        releaseWake = await keepAwake();
+        if (cancelled) {
+          releaseWake();
+          return;
+        }
+        warmGeo();
+        go("setup");
+      } catch (err) {
+        if (cancelled) return;
+        setModelState(pose ? "failed" : "off");
+        setError(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
+        go("error");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      offError();
+      releaseWake?.();
+      if (nativeRef.current === cam) nativeRef.current = null;
+      void cam.stop();
+    };
+    // Opens once per mount and backend; the plan and the clip setting are fixed for this screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mounted, native, backend]);
+
+  // The native model runs ten times a second on the setup screens and on every frame from the
+  // ready screen on, as the WebView path paces itself in onTick.
+  useEffect(() => {
+    if (!native) return;
+    const idle = stage === "setup" || stage === "calibrate";
+    nativeRef.current?.setRate(idle ? 1000 / IDLE_POSE_MS : 0);
+  }, [native, stage]);
 
   // ---------- pose engines ----------
   // The full model runs on the delegate the live model was timed fastest on (the guess until then).
@@ -394,6 +499,9 @@ export function CaptureScreen({
     const prefer = pose.prefer;
     zoomRef.current = prefer ? new ZoomAssist(prefer) : null;
     zoomEnginesRef.current = null;
+    // On the native path the plugin runs the models, the closer look included.
+    if (native) return;
+    setModelState("loading");
     // Tests that prefer a pose (sit-ups: lying) also get a closer look for an athlete the
     // full-frame detector misses. Optional: without it the full-frame engine works alone.
     const loadZoom = (delegate: Delegate) => {
@@ -453,7 +561,7 @@ export function CaptureScreen({
       engineRef.current = null;
       zoomEnginesRef.current = null;
     };
-  }, [plan, guessDelegate, ensurePrecise]);
+  }, [plan, guessDelegate, ensurePrecise, native]);
 
   useEffect(() => {
     motionRef.current = plan.motion ? new MotionSensor(224, 20) : null;
@@ -496,14 +604,16 @@ export function CaptureScreen({
   const refit = useCallback(() => {
     const video = videoRef.current;
     const box = boxRef.current;
-    if (!video || !video.videoWidth || !box.w) return;
+    // The native preview is not in the <video>: its frames carry their size, and the plugin
+    // covers the stage with it the same way (fitCover).
+    const nativeTick = nativeOnRef.current ? lastTickRef.current : null;
+    const w = nativeTick ? nativeTick.width : video?.videoWidth ?? 0;
+    const h = nativeTick ? nativeTick.height : video?.videoHeight ?? 0;
+    if (!w || !h || !box.w) return;
     // Live camera fills the stage (cover). Uploaded clips stay contain so the whole frame is visible.
-    fitRef.current =
-      source === "camera"
-        ? fitCover(video.videoWidth, video.videoHeight, box.w, box.h)
-        : fitContain(video.videoWidth, video.videoHeight, box.w, box.h);
-    fitSrcRef.current = { w: video.videoWidth, h: video.videoHeight };
-    if (source === "camera") {
+    fitRef.current = source === "camera" ? fitCover(w, h, box.w, box.h) : fitContain(w, h, box.w, box.h);
+    fitSrcRef.current = { w, h };
+    if (source === "camera" && !nativeTick && video) {
       layoutVideoCover(video, box.w, box.h);
     }
   }, [source]);
@@ -520,6 +630,7 @@ export function CaptureScreen({
       canvas.height = Math.round(rect.height * dpr);
       canvas.style.width = `${rect.width}px`;
       canvas.style.height = `${rect.height}px`;
+      nativeRef.current?.layout(rectOf(stageEl));
       refit();
       draw();
     };
@@ -556,7 +667,17 @@ export function CaptureScreen({
         ? analyzer.finish(endT)
         : recaptureOutcome(t("The attempt did not start."), plan.code, 0);
     const keyAt = analyzer?.keyFrameTime?.() ?? null;
-    const keyFrame = renderKeyFrame(video, ringRef.current, keyAt, analyzer, trackedRef.current.athlete);
+    // The still is the newest frame: the <video>, or on the native path the plugin's copy of it.
+    let still: LiveImage | null = null;
+    const cam = nativeRef.current;
+    const lastTick = lastTickRef.current;
+    if (cam) {
+      const shot = await cam.snapshot();
+      if (shot && lastTick) still = { image: shot.image, width: lastTick.width, height: lastTick.height };
+    } else if (video?.videoWidth) {
+      still = { image: video, width: video.videoWidth, height: video.videoHeight };
+    }
+    const keyFrame = renderKeyFrame(still, ringRef.current, keyAt, analyzer, trackedRef.current.athlete);
     const clip = await stopRecorder();
     video?.pause();
     onResultRef.current({ outcome, keyFrame, clip, source, calibration: calibrationRef.current });
@@ -579,12 +700,20 @@ export function CaptureScreen({
   );
 
   // ---------- per-frame work (kept in a ref so the frame loop never restarts) ----------
-  onTickRef.current = (tick: FrameTick) => {
+  // `nat`: the native path's frame, with the plugin's poses and readings for it.
+  onTickRef.current = (tick: FrameTick, nat?: NativeFrame) => {
     if (finishingRef.current) return;
     const video = videoRef.current;
     if (!video) return;
     lastTickRef.current = tick;
     if (fitSrcRef.current.w !== tick.width || fitSrcRef.current.h !== tick.height || !fitRef.current.w) refit();
+    if (nat) {
+      const line = `${tick.width}×${tick.height} · ${t("Rear")}`;
+      if (line !== nativeMetaRef.current) {
+        nativeMetaRef.current = line;
+        setMeta(line);
+      }
+    }
 
     // Turning the phone changes the frame, so taps made on the old frame no longer match.
     const cal = calibrationRef.current;
@@ -602,9 +731,9 @@ export function CaptureScreen({
     while (frames.length && now - frames[0] > 2000) frames.shift();
 
     // Setup and marking screens: the model runs ten times a second (IDLE_POSE_MS), the overlay
-    // (marks, loupe aim) on every frame.
+    // (marks, loupe aim) on every frame. The native camera paces itself (the rate effect).
     const idleStage = stageStateRef.current === "setup" || stageStateRef.current === "calibrate";
-    if (idleStage && now - poseAtRef.current < IDLE_POSE_MS) {
+    if (!nat && idleStage && now - poseAtRef.current < IDLE_POSE_MS) {
       draw();
       return;
     }
@@ -617,27 +746,39 @@ export function CaptureScreen({
     const engine = engineRef.current;
     const zoom = zoomRef.current;
     const tickNo = ++tickNoRef.current;
-    if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
-      try {
-        const began = performance.now();
-        const result = engine.detect(liveSource(video, tick.width, tick.height, engine.delegate), tick.width, tick.height, tick.t);
-        poses = result.poses;
-        inferMs += result.inferenceMs;
-        // Times this phone's delegates between attempts, and swaps in the faster one.
-        liveRef.current?.report(performance.now() - began, poses.length, BUSY.has(stageStateRef.current));
-      } catch {
-        poses = [];
-        // A lost GPU context throws on every frame: after a few, the other delegate takes over.
-        liveRef.current?.failed();
+    if (nat) {
+      // The plugin ran the models on this frame: the full frame (skipped on two frames in three
+      // while the zoom follows, as below) and the crop the zoom asked for on an earlier frame.
+      poses = nat.poses;
+      inferMs = nat.inferMs;
+      if (zoom) {
+        zoom.observe(tick.width, tick.height, tick.t, poses);
+        if (nat.zoom) poses = zoom.apply(nat.zoom, tick.width, tick.height, tick.t, poses);
+        nativeRef.current?.setZoom(zoom.plan(tick.width, tick.height, tick.t));
       }
-    }
-    const zoomEngines = zoomEnginesRef.current;
-    if (zoom && zoomEngines && engine) {
-      try {
-        poses = zoom.step(video, tick.width, tick.height, tick.t, poses, zoomEngines);
-        inferMs += zoom.lastMs;
-      } catch {
-        // The full-frame poses stand on their own.
+    } else {
+      if (engine && plan.pose && !(zoom?.following && tickNo % 3 !== 0)) {
+        try {
+          const began = performance.now();
+          const result = engine.detect(liveSource(video, tick.width, tick.height, engine.delegate), tick.width, tick.height, tick.t);
+          poses = result.poses;
+          inferMs += result.inferenceMs;
+          // Times this phone's delegates between attempts, and swaps in the faster one.
+          liveRef.current?.report(performance.now() - began, poses.length, BUSY.has(stageStateRef.current));
+        } catch {
+          poses = [];
+          // A lost GPU context throws on every frame: after a few, the other delegate takes over.
+          liveRef.current?.failed();
+        }
+      }
+      const zoomEngines = zoomEnginesRef.current;
+      if (zoom && zoomEngines && engine) {
+        try {
+          poses = zoom.step(video, tick.width, tick.height, tick.t, poses, zoomEngines);
+          inferMs += zoom.lastMs;
+        } catch {
+          // The full-frame poses stand on their own.
+        }
       }
     }
     if (inferMs) {
@@ -648,9 +789,11 @@ export function CaptureScreen({
     trackedRef.current = { athlete: tracked.athlete, others: tracked.others };
 
     let motion: MotionSample | null = null;
-    if (motionRef.current) motion = motionRef.current.sample(video, { x: 0, y: 0, w: tick.width, h: tick.height });
+    if (nat) motion = nat.motion;
+    else if (motionRef.current) motion = motionRef.current.sample(video, { x: 0, y: 0, w: tick.width, h: tick.height });
 
-    if (plan.keyFrames) keepRingFrame(ringRef.current, ringIndexRef, plan.keyFrames, plan.keyFrameGapMs ?? RING_MIN_GAP_MS, video, tick);
+    // No ring on the native path yet (sit-ups keeps none): its still is the last frame.
+    if (plan.keyFrames && !nat) keepRingFrame(ringRef.current, ringIndexRef, plan.keyFrames, plan.keyFrameGapMs ?? RING_MIN_GAP_MS, video, tick);
 
     const analyzer = analyzerRef.current;
     const current = stageStateRef.current;
@@ -668,7 +811,8 @@ export function CaptureScreen({
         }
       }
       let precise: PreciseFrame | null = null;
-      if (analyzer.needsPrecise?.(tick.t) && now >= preciseNextRef.current) {
+      // Precise looks are WebView-only so far: no test on the native path asks for one.
+      if (!nat && analyzer.needsPrecise?.(tick.t) && now >= preciseNextRef.current) {
         ensurePrecise();
         const preciseEngine = preciseRef.current;
         if (preciseEngine) {
@@ -743,13 +887,14 @@ export function CaptureScreen({
     if (now - lightAtRef.current > 500) {
       lightAtRef.current = now;
       // Small changes in light do not render the screen again (the chip only cares about the limits).
-      const luma = meanLuma(video);
+      const luma = nat ? nat.luma : meanLuma(video);
       setLight((prev) => (prev != null && luma != null && Math.abs(prev - luma) < 4 ? prev : luma));
       const tickFps = frames.length > 1 ? Math.round(((frames.length - 1) * 1000) / Math.max(1, frames[frames.length - 1] - frames[0])) : 0;
       const work = workRef.current;
       const workMs = work.length ? work.reduce((a, b) => a + b, 0) / work.length : 0;
-      // On the paced screens, the rate the phone would keep up during the attempt.
-      setFps(idleStage && workMs > 0 ? Math.min(tickFps, Math.round(1000 / workMs)) : tickFps);
+      // On the paced screens, the rate the phone would keep up during the attempt. The native
+      // camera skips frames there, so the rate the plan asks the camera for stands in as the cap.
+      setFps(idleStage && workMs > 0 ? Math.min(nat ? plan.fps : tickFps, Math.round(1000 / workMs)) : tickFps);
       if (source === "file") setPosition(video.currentTime);
     }
 
@@ -765,17 +910,23 @@ export function CaptureScreen({
     }
     draw();
     const work = workRef.current;
-    work.push(performance.now() - now);
+    // What bounds the frame rate: this function on the WebView path, the plugin's worker natively.
+    work.push(nat ? nat.workMs : performance.now() - now);
     if (work.length > 20) work.shift();
   };
 
   const active = stage !== "opening" && stage !== "error";
   useEffect(() => {
     if (!active) return;
+    if (native) {
+      const cam = nativeRef.current;
+      if (!cam) return;
+      return cam.onFrame((frame) => onTickRef.current(frame.tick, frame));
+    }
     const video = videoRef.current;
     if (!video) return;
     return startFrameLoop(video, (tick) => onTickRef.current(tick), source === "file" ? "media" : "capture");
-  }, [active, source]);
+  }, [active, source, native]);
 
   // Uploaded video reaches its end: finish with what was seen.
   useEffect(() => {
@@ -867,6 +1018,23 @@ export function CaptureScreen({
       setNotice(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
       setSwitching(false);
     }
+  }
+
+  /** Steps the pose backend WebView → native CPU → native GPU, and reopens the camera on it. */
+  function switchBackend() {
+    const stageNow = stageStateRef.current;
+    if (!nativeOk || switching || stageNow === "opening" || BUSY.has(stageNow)) return;
+    const next = nextBackend(backend);
+    storeBackend(next);
+    setError("");
+    setNotice("");
+    pipelineRef.current?.reset();
+    zoomRef.current?.reset();
+    inferRef.current = [];
+    workRef.current = [];
+    buildAnalyzer();
+    go("opening");
+    setBackend(next);
   }
 
   // After a flip remounts <video>, attach the pending stream to the fresh element.
@@ -1106,9 +1274,15 @@ export function CaptureScreen({
       return;
     }
 
-    if (recordClip && streamRef.current) {
-      await addMicTrack(streamRef.current);
-      recorderRef.current = startClip(streamRef.current);
+    const cam = nativeRef.current;
+    if (recordClip && (cam || streamRef.current)) {
+      if (cam) {
+        // The plugin records the MP4, and asks for the microphone the first time.
+        recorderRef.current = (await cam.startClip(true)) ? nativeClip(cam) : null;
+      } else if (streamRef.current) {
+        await addMicTrack(streamRef.current);
+        recorderRef.current = startClip(streamRef.current);
+      }
       setRecording(!!recorderRef.current);
       if (recorderRef.current && announcement) {
         go("announce");
@@ -1180,8 +1354,10 @@ export function CaptureScreen({
   const running = stage === "running" || stage === "countdown" || stage === "announce";
   const analyzerReady = analyzerVersion >= 0 && !!analyzerRef.current;
   const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady && !wrongWay;
+  // The native path runs the rear camera only.
   const canFlip =
-    source === "camera" && !switching && stage !== "opening" && stage !== "error" && stage !== "finishing" && !running;
+    source === "camera" && !native && !switching && stage !== "opening" && stage !== "error" && stage !== "finishing" && !running;
+  const canSwitchBackend = nativeOk && !switching && stage !== "opening" && !BUSY.has(stage);
   const promptStep = stage === "calibrate" ? currentStep : null;
   const showReadout = !!view && (stage === "ready" || stage === "running" || stage === "finishing");
   const lowFps = speedOk === false && (stage === "ready" || stage === "running");
@@ -1274,7 +1450,7 @@ export function CaptureScreen({
 
   return createPortal(
     <div
-      className={`capture${flash ? ` flash-${flash}` : ""}${portrait ? " is-portrait" : " is-landscape"}`}
+      className={`capture${flash ? ` flash-${flash}` : ""}${portrait ? " is-portrait" : " is-landscape"}${native && stage !== "error" ? " is-native" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={`${title} · ${t("camera")}`}
@@ -1325,10 +1501,25 @@ export function CaptureScreen({
           <p>{title}</p>
           <span>
             {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
-            {engine ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}` : ""}
+            {native
+              ? ` · Native Lite ${nativeRef.current?.delegate ?? backendDelegate(backend)}${avgInfer ? ` ${avgInfer} ms` : ""}`
+              : engine
+                ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}`
+                : ""}
             {avgPrecise && preciseRef.current ? ` · Full ${preciseRef.current.delegate} ${avgPrecise} ms` : ""}
           </span>
         </div>
+        {nativeOk ? (
+          <button
+            className="cam-chip"
+            type="button"
+            disabled={!canSwitchBackend}
+            onClick={switchBackend}
+            title="Where the pose model runs: WebView, native CPU, native GPU"
+          >
+            {BACKEND_LABEL[backend]}
+          </button>
+        ) : null}
         {source === "camera" ? (
           <button
             className="cam-flip"
@@ -1563,6 +1754,11 @@ export function CaptureScreen({
 
 // ---------- helpers ----------
 
+/** The native camera's recording, behind the same interface as the WebView's MediaRecorder clip. */
+function nativeClip(cam: NativeCamera): ClipRecorder {
+  return { type: "video/mp4", stop: () => cam.stopClip() };
+}
+
 let lumaCanvas: HTMLCanvasElement | null = null;
 /** Mean brightness 0..255 from a 32×18 copy of the frame. */
 function meanLuma(video: HTMLVideoElement): number | null {
@@ -1616,18 +1812,25 @@ function keepRingFrame(
   index.current += 1;
 }
 
+/** The newest camera frame, sized in the pixels the poses use. */
+interface LiveImage {
+  image: CanvasImageSource;
+  width: number;
+  height: number;
+}
+
 /** Evidence still: the decisive frame (or the last one) with the analyzer's marks drawn on it. */
 function renderKeyFrame(
-  video: HTMLVideoElement | null,
+  live: LiveImage | null,
   ring: RingFrame[],
   at: number | null,
   analyzer: Analyzer | null,
   athlete: Pose | null,
 ): string | null {
-  if (!video || !video.videoWidth) return null;
-  const srcW = video.videoWidth;
-  const srcH = video.videoHeight;
-  let source: CanvasImageSource = video;
+  if (!live || !live.width || !live.height) return null;
+  const srcW = live.width;
+  const srcH = live.height;
+  let source: CanvasImageSource = live.image;
   let frameT: number | null = null;
   let fromRing = false;
   if (at != null && ring.length) {

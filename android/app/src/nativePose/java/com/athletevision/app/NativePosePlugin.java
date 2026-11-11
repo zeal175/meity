@@ -5,8 +5,11 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
@@ -32,6 +35,15 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.video.FallbackStrategy;
+import androidx.camera.video.FileOutputOptions;
+import androidx.camera.video.PendingRecording;
+import androidx.camera.video.Quality;
+import androidx.camera.video.QualitySelector;
+import androidx.camera.video.Recorder;
+import androidx.camera.video.Recording;
+import androidx.camera.video.VideoCapture;
+import androidx.camera.video.VideoRecordEvent;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -44,6 +56,7 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.ByteBufferExtractor;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
@@ -52,10 +65,14 @@ import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -64,6 +81,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 
 /**
@@ -81,17 +99,26 @@ import org.json.JSONException;
  * min(visibility, presence), the same numbers lib/vision/runtime.ts makes, plus the capture time
  * and the time the model took. lib/vision/nativePose.ts turns them into the frames the analyzers
  * already read.
+ *
+ * Sit-ups also get the WebView path's closer look (lib/vision/zoom.ts): JS plans a square, and
+ * this plugin runs it on the same frame as the full-frame model, so both paths see the same
+ * pixels at the same moment.
  */
 @CapacitorPlugin(
     name = "NativePose",
-    permissions = { @Permission(strings = { Manifest.permission.CAMERA }, alias = NativePosePlugin.CAMERA) }
+    permissions = {
+        @Permission(strings = { Manifest.permission.CAMERA }, alias = NativePosePlugin.CAMERA),
+        @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = NativePosePlugin.MICROPHONE)
+    }
 )
 public class NativePosePlugin extends Plugin {
 
     static final String CAMERA = "camera";
+    static final String MICROPHONE = "microphone";
     private static final String TAG = "AVNativePose";
     /** Capacitor copies the web export, models included, to assets/public. */
     private static final String MODEL_DIR = "public/mediapipe/";
+    private static final String CLIP_PREFIX = "av-native-clip-";
     /** What the live model reads. It looks at a 256 px crop of the person, so more only costs copying. */
     private static final Size ANALYSIS_SIZE = new Size(640, 480);
     /** The preview only has to look sharp under the overlay. */
@@ -99,6 +126,8 @@ public class NativePosePlugin extends Plugin {
     private static final long STATS_EVERY_NS = 2_000_000_000L;
     /** Frames a little early still count as on time when the rate is capped. */
     private static final long PACE_SLACK_NS = 4_000_000L;
+    /** Pixel size a closer look is drawn at, the same as ZoomAssist's on the WebView path. */
+    private static final int CROP_SIDE = 384;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     /** The model, frame copies and snapshots, one at a time and in order. */
@@ -106,6 +135,39 @@ public class NativePosePlugin extends Plugin {
     /** Bumped by every start and stop on the main thread; work from an older session drops out. */
     private volatile int session = 0;
     private volatile long minGapNs = 0;
+    private volatile boolean motionOn = false;
+    private volatile int ringLimit = 0;
+    private volatile long ringGapNs = 30_000_000L;
+
+    /** Grey difference for sprint and medicine-ball tests. Sit-ups leaves it off. */
+    private final NativeMotion motionSensor = new NativeMotion(224, 20);
+    private final ArrayDeque<RingShot> ring = new ArrayDeque<>();
+    private long lastRingNs = 0;
+
+    /** The square JS wants looked at closer (setZoom), read by the worker on every frame. */
+    private final AtomicReference<ZoomAsk> zoomAsk = new AtomicReference<>(null);
+    private volatile boolean zoomWanted = false;
+
+    // Worker thread: the closer look and the precise look.
+    private PoseLandmarker cropFollow;
+    private PoseLandmarker cropSearch;
+    private Bitmap cropFrame;
+    private Canvas cropCanvas;
+    private final Rect cropFrom = new Rect();
+    private final Rect cropTo = new Rect(0, 0, CROP_SIDE, CROP_SIDE);
+    private final Paint cropPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** Frames since the follower started. The full frame runs on every third, as on the WebView path. */
+    private int followTurn = 0;
+    private PoseLandmarker preciseStill;
+
+    // Main thread: the attempt clip.
+    private boolean clipWanted = false;
+    private VideoCapture<Recorder> videoCapture;
+    private Recording activeRecording;
+    private PluginCall clipStopCall;
+    private File clipFile;
+    /** A clip that ended before stopClip asked for it, for example when the encoder failed. */
+    private String finishedClip = null;
 
     // Main thread.
     private ProcessCameraProvider provider;
@@ -162,7 +224,9 @@ public class NativePosePlugin extends Plugin {
     /**
      * Opens the camera and the live model. Options: facing ("environment" | "user"), model
      * ("lite" | "full"), delegate ("CPU" | "GPU"), numPoses, minDetection, minPresence,
-     * minTracking, maxFps (0 = every frame), rect ({ x, y, width, height, dpr } in CSS pixels).
+     * minTracking, maxFps (0 = every frame), rect ({ x, y, width, height, dpr } in CSS pixels),
+     * zoom (load the closer-look models now), clip (bind VideoCapture so startClip can record),
+     * motion, keyFrames, keyFrameGapMs.
      */
     @PluginMethod
     public void start(PluginCall call) {
@@ -191,10 +255,21 @@ public class NativePosePlugin extends Plugin {
         final float minTracking = call.getFloat("minTracking", 0.45f);
         final boolean front = "user".equals(call.getString("facing"));
         final double fps = call.getDouble("maxFps", 0.0);
+        final boolean motion = flag(call, "motion");
+        final int keyFrames = Math.max(0, call.getInt("keyFrames", 0));
+        final double gapMs = call.getDouble("keyFrameGapMs", 30.0);
+        final boolean zoom = flag(call, "zoom");
+        final boolean clip = flag(call, "clip");
         final JSObject rect = call.getObject("rect", null);
         main.post(() -> {
             final int id = ++session;
+            motionOn = motion;
+            ringLimit = keyFrames;
+            ringGapNs = (long) (Math.max(1, gapMs) * 1_000_000L);
             unbindCamera();
+            zoomWanted = zoom;
+            zoomAsk.set(null);
+            clipWanted = clip;
             minGapNs = fps > 0 ? (long) (1e9 / fps) : 0;
             worker.execute(() -> {
                 try {
@@ -227,13 +302,32 @@ public class NativePosePlugin extends Plugin {
     public void stop(PluginCall call) {
         main.post(() -> {
             ++session;
+            zoomAsk.set(null);
             unbindCamera();
             teardownViews();
             worker.execute(() -> {
                 closeLive();
+                closeStillModels();
                 call.resolve();
             });
         });
+    }
+
+    /**
+     * The closer look for the coming frames, planned in JS by ZoomAssist: { mode, x, y, s } in
+     * analysis-frame pixels. "follow" runs a VIDEO model on that square of every frame until the
+     * next call, with the full frame on every third; "search" runs an IMAGE model on it once;
+     * "none" stops. The poses ride on the frame event, in frame pixels.
+     */
+    @PluginMethod
+    public void setZoom(PluginCall call) {
+        String mode = call.getString("mode", "none");
+        int x = (int) Math.round(call.getDouble("x", 0.0));
+        int y = (int) Math.round(call.getDouble("y", 0.0));
+        int s = (int) Math.round(call.getDouble("s", 0.0));
+        boolean follow = "follow".equals(mode);
+        zoomAsk.set((follow || "search".equals(mode)) && s >= 16 ? new ZoomAsk(follow, x, y, s) : null);
+        call.resolve();
     }
 
     /** Caps how often the model runs: { fps } (0 = every frame). The setup screens ask for 10. */
@@ -255,24 +349,230 @@ public class NativePosePlugin extends Plugin {
         });
     }
 
-    /** The newest analysed frame as a JPEG (base64), for the attempt's evidence still. */
+    /**
+     * A JPEG (base64). With no rectangle, the newest analysed frame (the evidence still). With
+     * viewX/viewY/viewW/viewH in CSS pixels, that square of the preview under the finger.
+     */
     @PluginMethod
     public void snapshot(PluginCall call) {
         final int quality = Math.max(40, Math.min(95, call.getInt("quality", 85)));
+        final double viewW = call.getDouble("viewW", 0.0);
+        if (viewW > 0) {
+            final double viewX = call.getDouble("viewX", 0.0);
+            final double viewY = call.getDouble("viewY", 0.0);
+            final double viewH = call.getDouble("viewH", viewW);
+            final double dpr = call.getDouble("dpr", (double) getContext().getResources().getDisplayMetrics().density);
+            main.post(() -> {
+                TextureView view = textureView;
+                Bitmap preview = view == null ? null : view.getBitmap();
+                if (preview == null) {
+                    call.reject("No preview yet.", "NO_FRAME");
+                    return;
+                }
+                int x = clampInt((int) Math.round(viewX * dpr), 0, preview.getWidth() - 1);
+                int y = clampInt((int) Math.round(viewY * dpr), 0, preview.getHeight() - 1);
+                int w = clampInt((int) Math.round(viewW * dpr), 1, preview.getWidth() - x);
+                int h = clampInt((int) Math.round(viewH * dpr), 1, preview.getHeight() - y);
+                Bitmap crop = Bitmap.createBitmap(preview, x, y, w, h);
+                resolveJpeg(call, crop, quality, 0);
+                crop.recycle();
+            });
+            return;
+        }
         worker.execute(() -> {
             Bitmap still = frame;
             if (still == null || still.isRecycled()) {
                 call.reject("No camera frame yet.", "NO_FRAME");
                 return;
             }
-            ByteArrayOutputStream out = new ByteArrayOutputStream(96 << 10);
-            still.compress(Bitmap.CompressFormat.JPEG, quality, out);
+            resolveJpeg(call, still, quality, frameCaptureNs / 1e6);
+        });
+    }
+
+    /**
+     * Full model plus the person mask on a crop of the latest frame, and an 8-bit grey patch.
+     * { x, y, w, h, greyX, greyY, greyW, greyH } in analysis-frame pixels. greyW 0 skips the patch.
+     */
+    @PluginMethod
+    public void precise(PluginCall call) {
+        final int x = call.getInt("x", 0);
+        final int y = call.getInt("y", 0);
+        final int w = call.getInt("w", 0);
+        final int h = call.getInt("h", 0);
+        final int greyX = call.getInt("greyX", 0);
+        final int greyY = call.getInt("greyY", 0);
+        final int greyW = call.getInt("greyW", 0);
+        final int greyH = call.getInt("greyH", 0);
+        final int id = session;
+        worker.execute(() -> {
+            Bitmap scaled = null;
+            try {
+                if (id != session) {
+                    call.reject("Stopped.", "STOPPED");
+                    return;
+                }
+                Bitmap src = frame;
+                if (src == null || src.isRecycled() || w < 8 || h < 8) {
+                    call.reject("No camera frame yet.", "NO_FRAME");
+                    return;
+                }
+                int left = clampInt(x, 0, src.getWidth() - 1);
+                int top = clampInt(y, 0, src.getHeight() - 1);
+                int cw = Math.min(w, src.getWidth() - left);
+                int ch = Math.min(h, src.getHeight() - top);
+                float k = Math.min(1f, 512f / Math.max(cw, ch));
+                int sw = Math.max(1, Math.round(cw * k));
+                int sh = Math.max(1, Math.round(ch * k));
+                Bitmap crop = Bitmap.createBitmap(src, left, top, cw, ch);
+                scaled = (sw == cw && sh == ch) ? crop : Bitmap.createScaledBitmap(crop, sw, sh, true);
+                if (scaled != crop) crop.recycle();
+                boolean gpu = "GPU".equals(liveDelegate);
+                if (preciseStill == null) {
+                    preciseStill = makeLandmarker("full", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
+                }
+                long began = SystemClock.elapsedRealtimeNanos();
+                PoseLandmarkerResult result = preciseStill.detect(new BitmapImageBuilder(scaled).build());
+                double ms = (SystemClock.elapsedRealtimeNanos() - began) / 1e6;
+                JSObject out = new JSObject();
+                out.put("inferMs", round(ms, 10));
+                out.put("width", src.getWidth());
+                out.put("height", src.getHeight());
+                out.put("poses", posesJson(result, cw, ch, left, top));
+                out.put("mask", maskBytes(result));
+                out.put("maskW", sw);
+                out.put("maskH", sh);
+                out.put("cropX", left);
+                out.put("cropY", top);
+                out.put("cropW", cw);
+                out.put("cropH", ch);
+                if (greyW > 0 && greyH > 0) {
+                    int gx = clampInt(greyX, 0, src.getWidth() - 1);
+                    int gy = clampInt(greyY, 0, src.getHeight() - 1);
+                    int gw = Math.min(greyW, src.getWidth() - gx);
+                    int gh = Math.min(greyH, src.getHeight() - gy);
+                    out.put("grey", greyBytes(src, gx, gy, gw, gh));
+                    out.put("greyX", gx);
+                    out.put("greyY", gy);
+                    out.put("greyW", gw);
+                    out.put("greyH", gh);
+                }
+                call.resolve(out);
+            } catch (Throwable error) {
+                Log.e(TAG, "precise", error);
+                call.reject("Precise look failed: " + error.getMessage(), "DETECT");
+            } finally {
+                if (scaled != null) scaled.recycle();
+            }
+        });
+    }
+
+    /** The ring frame nearest this capture time (elapsedRealtime ms), or a reject when none is close. */
+    @PluginMethod
+    public void keyFrame(PluginCall call) {
+        final double target = call.getDouble("captureRt", -1.0);
+        worker.execute(() -> {
+            RingShot best = null;
+            double bestGap = 400;
+            for (RingShot shot : ring) {
+                double gap = Math.abs(shot.captureRtMs - target);
+                if (gap < bestGap) {
+                    bestGap = gap;
+                    best = shot;
+                }
+            }
+            if (best == null) {
+                call.reject("No key frame near that time.", "NO_FRAME");
+                return;
+            }
             JSObject data = new JSObject();
-            data.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
-            data.put("width", still.getWidth());
-            data.put("height", still.getHeight());
-            data.put("captureRt", frameCaptureNs / 1e6);
+            data.put("data", Base64.encodeToString(best.jpeg, Base64.NO_WRAP));
+            data.put("width", best.w);
+            data.put("height", best.h);
+            data.put("captureRt", best.captureRtMs);
             call.resolve(data);
+        });
+    }
+
+    /**
+     * Starts the attempt's MP4 in the app cache: { audio }. Resolves started:false when this
+     * session has no VideoCapture (start without clip, or a camera that refused three use cases).
+     */
+    @PluginMethod
+    public void startClip(PluginCall call) {
+        if (flag(call, "audio") && getPermissionState(MICROPHONE) != PermissionState.GRANTED) {
+            requestPermissionForAlias(MICROPHONE, call, "microphonePermission");
+            return;
+        }
+        startClipNow(call);
+    }
+
+    /** Without the microphone the clip is still recorded, without sound. */
+    @PermissionCallback
+    private void microphonePermission(PluginCall call) {
+        startClipNow(call);
+    }
+
+    private void startClipNow(PluginCall call) {
+        final boolean audio = flag(call, "audio") && getPermissionState(MICROPHONE) == PermissionState.GRANTED;
+        main.post(() -> {
+            JSObject out = new JSObject();
+            if (videoCapture == null) {
+                out.put("started", false);
+                call.resolve(out);
+                return;
+            }
+            try {
+                stopRecordingNow();
+                deleteOldClips();
+                finishedClip = null;
+                // A new name each time, so the WebView never serves a cached copy of an older clip.
+                clipFile = new File(getContext().getCacheDir(), CLIP_PREFIX + SystemClock.elapsedRealtime() + ".mp4");
+                FileOutputOptions options = new FileOutputOptions.Builder(clipFile).build();
+                PendingRecording pending = videoCapture.getOutput().prepareRecording(getContext(), options);
+                if (audio) pending = pending.withAudioEnabled();
+                activeRecording = pending.start(ContextCompat.getMainExecutor(getContext()), this::onVideoEvent);
+                out.put("started", true);
+                call.resolve(out);
+            } catch (Throwable error) {
+                Log.e(TAG, "startClip", error);
+                out.put("started", false);
+                call.resolve(out);
+            }
+        });
+    }
+
+    /**
+     * Deletes the clips earlier attempts left in the cache, this run's and those of a run that ended
+     * before its next attempt. Each was read into the page when its attempt ended.
+     */
+    private void deleteOldClips() {
+        File[] old = getContext().getCacheDir().listFiles((dir, name) -> name.startsWith(CLIP_PREFIX) && name.endsWith(".mp4"));
+        if (old == null) return;
+        for (File file : old) {
+            if (!file.delete()) Log.w(TAG, "an earlier clip was kept: " + file.getName());
+        }
+    }
+
+    /** Stops the MP4 and returns { path }. No path means this attempt saved no clip. */
+    @PluginMethod
+    public void stopClip(PluginCall call) {
+        main.post(() -> {
+            if (activeRecording == null) {
+                JSObject out = new JSObject();
+                if (finishedClip != null) out.put("path", finishedClip);
+                finishedClip = null;
+                call.resolve(out);
+                return;
+            }
+            if (clipStopCall != null) clipStopCall.resolve(new JSObject());
+            clipStopCall = call;
+            try {
+                activeRecording.stop();
+            } catch (Throwable error) {
+                Log.w(TAG, "stopClip", error);
+                clipStopCall = null;
+                call.resolve(new JSObject());
+            }
         });
     }
 
@@ -297,7 +597,7 @@ public class NativePosePlugin extends Plugin {
                 String key = model + "|" + numPoses;
                 PoseLandmarker still = stills.get(key);
                 if (still == null) {
-                    still = makeLandmarker(model, false, RunningMode.IMAGE, numPoses, 0.45f, 0.45f, 0.45f);
+                    still = makeLandmarker(model, false, RunningMode.IMAGE, numPoses, 0.45f, 0.45f, 0.45f, false);
                     stills.put(key, still);
                 }
                 long began = SystemClock.elapsedRealtimeNanos();
@@ -307,7 +607,7 @@ public class NativePosePlugin extends Plugin {
                 out.put("width", bitmap.getWidth());
                 out.put("height", bitmap.getHeight());
                 out.put("inferMs", round(ms, 10));
-                out.put("poses", posesJson(result, bitmap.getWidth(), bitmap.getHeight()));
+                out.put("poses", posesJson(result, bitmap.getWidth(), bitmap.getHeight(), 0, 0));
                 call.resolve(out);
             } catch (Throwable error) {
                 Log.e(TAG, "detectImage", error);
@@ -319,11 +619,13 @@ public class NativePosePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         ++session;
+        zoomAsk.set(null);
         unbindCamera();
         teardownViews();
         if (worker != null) {
             worker.execute(() -> {
                 closeLive();
+                closeStillModels();
                 for (PoseLandmarker still : stills.values()) closeQuietly(still);
                 stills.clear();
                 models.clear();
@@ -337,8 +639,19 @@ public class NativePosePlugin extends Plugin {
     private void openLive(String model, boolean gpu, int numPoses, float minDetection, float minPresence, float minTracking)
         throws IOException {
         closeLive();
-        live = makeLandmarker(model, gpu, RunningMode.VIDEO, numPoses, minDetection, minPresence, minTracking);
+        closeStillModels();
+        motionSensor.reset();
+        ring.clear();
+        lastRingNs = 0;
+        followTurn = 0;
+        live = makeLandmarker(model, gpu, RunningMode.VIDEO, numPoses, minDetection, minPresence, minTracking, false);
         liveDelegate = gpu ? "GPU" : "CPU";
+        if (zoomWanted) {
+            // Loaded now, as the WebView path does, so the first closer look does not stall a frame.
+            // Two poses and 0.45 everywhere: lib/vision/runtime.ts's settings for the zoom engines.
+            cropFollow = makeLandmarker("lite", gpu, RunningMode.VIDEO, 2, 0.45f, 0.45f, 0.45f, false);
+            cropSearch = makeLandmarker("lite", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, false);
+        }
         lastCaptureNs = 0;
         lastVideoMs = -1;
         timebase = 0;
@@ -357,7 +670,8 @@ public class NativePosePlugin extends Plugin {
         int numPoses,
         float minDetection,
         float minPresence,
-        float minTracking
+        float minTracking,
+        boolean masks
     ) throws IOException {
         BaseOptions base = BaseOptions.builder()
             .setModelAssetBuffer(modelBuffer(model))
@@ -370,7 +684,7 @@ public class NativePosePlugin extends Plugin {
             .setMinPoseDetectionConfidence(minDetection)
             .setMinPosePresenceConfidence(minPresence)
             .setMinTrackingConfidence(minTracking)
-            .setOutputSegmentationMasks(false)
+            .setOutputSegmentationMasks(masks)
             .build();
         return PoseLandmarker.createFromOptions(getContext(), options);
     }
@@ -441,15 +755,31 @@ public class NativePosePlugin extends Plugin {
             // VIDEO mode needs strictly increasing milliseconds.
             long videoMs = Math.max(lastVideoMs + 1, captureRtNs / 1_000_000L);
             lastVideoMs = videoMs;
-            MPImage input = new BitmapImageBuilder(frame).build();
+            // A search square is looked at once; a followed square on every frame until JS moves it.
+            ZoomAsk ask = zoomAsk.get();
+            if (ask != null && !ask.follow) zoomAsk.compareAndSet(ask, null);
+            boolean following = ask != null && ask.follow;
+            if (!following) followTurn = 0;
+            // While following, the full frame (the partner, a second athlete) runs on every third
+            // frame, as on the WebView path, to keep the cost near one inference a frame.
+            boolean full = !following || followTurn++ % 3 == 0;
             long ran = SystemClock.elapsedRealtimeNanos();
-            PoseLandmarkerResult result = model.detectForVideo(input, videoMs);
+            PoseLandmarkerResult result = full ? model.detectForVideo(new BitmapImageBuilder(frame).build(), videoMs) : null;
             long done = SystemClock.elapsedRealtimeNanos();
+            JSObject zoom = ask != null ? lookCloser(ask, w, h, videoMs) : null;
+            long looked = SystemClock.elapsedRealtimeNanos();
             frameCaptureNs = captureRtNs;
+            JSObject motion = null;
+            if (motionOn && frame != null) motion = motionSensor.sample(frame, 6);
+            if (ringLimit > 0 && frame != null && (lastRingNs == 0 || captureNs - lastRingNs >= ringGapNs)) {
+                lastRingNs = captureNs;
+                pushRing(frame, captureRtNs);
+            }
             double prepMs = (ran - began) / 1e6;
-            double inferMs = (done - ran) / 1e6;
-            emitFrame(id, result, w, h, captureRtNs, prepMs, inferMs, cameraMs, luma);
-            stats(prepMs, inferMs, w, h, done);
+            double fullMs = (done - ran) / 1e6;
+            double zoomMs = (looked - done) / 1e6;
+            emitFrame(id, result, w, h, captureRtNs, prepMs, fullMs, zoomMs, cameraMs, luma, motion, zoom);
+            stats(prepMs, fullMs + zoomMs, w, h, looked);
         } catch (Throwable error) {
             reportError(id, error);
         } finally {
@@ -508,6 +838,43 @@ public class NativePosePlugin extends Plugin {
         return timebase == 1 ? captureNs : captureNs + (rt - mono);
     }
 
+    /**
+     * One square of this frame at CROP_SIDE px, the way ZoomAssist's canvas draws it (bilinear),
+     * through the follower (VIDEO) or the searcher (IMAGE). Keypoints in frame pixels. Null when
+     * the look failed: the full-frame poses then stand alone, as on the WebView path.
+     */
+    private JSObject lookCloser(ZoomAsk ask, int w, int h, long videoMs) {
+        try {
+            int s = Math.min(ask.s, Math.min(w, h));
+            int x = clampInt(ask.x, 0, w - s);
+            int y = clampInt(ask.y, 0, h - s);
+            boolean gpu = "GPU".equals(liveDelegate);
+            if (ask.follow && cropFollow == null) cropFollow = makeLandmarker("lite", gpu, RunningMode.VIDEO, 2, 0.45f, 0.45f, 0.45f, false);
+            if (!ask.follow && cropSearch == null) cropSearch = makeLandmarker("lite", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, false);
+            if (cropFrame == null) {
+                cropFrame = Bitmap.createBitmap(CROP_SIDE, CROP_SIDE, Bitmap.Config.ARGB_8888);
+                cropCanvas = new Canvas(cropFrame);
+            }
+            cropFrom.set(x, y, x + s, y + s);
+            cropCanvas.drawBitmap(frame, cropFrom, cropTo, cropPaint);
+            MPImage input = new BitmapImageBuilder(cropFrame).build();
+            long began = SystemClock.elapsedRealtimeNanos();
+            PoseLandmarkerResult result = ask.follow ? cropFollow.detectForVideo(input, videoMs) : cropSearch.detect(input);
+            double ms = (SystemClock.elapsedRealtimeNanos() - began) / 1e6;
+            JSObject out = new JSObject();
+            out.put("follow", ask.follow);
+            out.put("x", x);
+            out.put("y", y);
+            out.put("s", s);
+            out.put("inferMs", round(ms, 10));
+            out.put("poses", posesJson(result, s, s, x, y));
+            return out;
+        } catch (Throwable error) {
+            Log.w(TAG, "closer look", error);
+            return null;
+        }
+    }
+
     private void emitFrame(
         int id,
         PoseLandmarkerResult result,
@@ -515,9 +882,12 @@ public class NativePosePlugin extends Plugin {
         int h,
         long captureRtNs,
         double prepMs,
-        double inferMs,
+        double fullMs,
+        double zoomMs,
         double cameraMs,
-        float luma
+        float luma,
+        JSObject motion,
+        JSObject zoom
     ) throws JSONException {
         final JSObject data = new JSObject();
         data.put("session", id);
@@ -526,11 +896,16 @@ public class NativePosePlugin extends Plugin {
         data.put("width", w);
         data.put("height", h);
         data.put("prepMs", round(prepMs, 10));
-        data.put("inferMs", round(inferMs, 10));
+        // Full frame plus the closer look: what the WebView path's header adds up too.
+        data.put("inferMs", round(fullMs + zoomMs, 10));
+        data.put("fullMs", round(fullMs, 10));
+        data.put("full", result != null);
         data.put("camMs", round(cameraMs, 10));
         data.put("luma", round(luma, 10));
         data.put("delegate", liveDelegate);
-        data.put("poses", posesJson(result, w, h));
+        data.put("poses", posesJson(result, w, h, 0, 0));
+        if (motion != null) data.put("motion", motion);
+        if (zoom != null) data.put("zoom", zoom);
         main.post(() -> {
             if (id != session) return;
             data.put("sentRt", SystemClock.elapsedRealtimeNanos() / 1e6);
@@ -539,13 +914,14 @@ public class NativePosePlugin extends Plugin {
     }
 
     /** Per pose a flat list of 33 × [x, y, z, v]: pixels of this frame, z scaled like x, v = min(visibility, presence). */
-    private static JSArray posesJson(PoseLandmarkerResult result, int w, int h) throws JSONException {
+    private static JSArray posesJson(PoseLandmarkerResult result, int w, int h, int originX, int originY) throws JSONException {
         JSArray poses = new JSArray();
+        if (result == null) return poses;
         for (List<NormalizedLandmark> pose : result.landmarks()) {
             JSArray kp = new JSArray();
             for (NormalizedLandmark p : pose) {
-                kp.put(round(p.x() * w, 100));
-                kp.put(round(p.y() * h, 100));
+                kp.put(round(originX + p.x() * w, 100));
+                kp.put(round(originY + p.y() * h, 100));
                 kp.put(round(p.z() * w, 100));
                 float visibility = p.visibility().orElse(0f);
                 float presence = p.presence().orElse(1f);
@@ -635,7 +1011,26 @@ public class NativePosePlugin extends Plugin {
                     CameraSelector selector = front ? CameraSelector.DEFAULT_FRONT_CAMERA : CameraSelector.DEFAULT_BACK_CAMERA;
                     provider.unbindAll();
                     frontCamera = front;
-                    Camera camera = provider.bindToLifecycle(getActivity(), selector, preview, analysis);
+                    videoCapture = null;
+                    Camera camera = null;
+                    if (clipWanted) {
+                        // Only when the attempt saves a clip: a third use case can cost analysis frames.
+                        try {
+                            QualitySelector quality = QualitySelector.fromOrderedList(
+                                Arrays.asList(Quality.HD, Quality.SD),
+                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                            );
+                            VideoCapture<Recorder> capture = VideoCapture.withOutput(new Recorder.Builder().setQualitySelector(quality).build());
+                            capture.setTargetRotation(rotation);
+                            camera = provider.bindToLifecycle(getActivity(), selector, preview, analysis, capture);
+                            videoCapture = capture;
+                        } catch (Throwable videoError) {
+                            // Some LEGACY cameras refuse preview, analysis and video together.
+                            Log.w(TAG, "VideoCapture did not bind; this session saves no clip", videoError);
+                            provider.unbindAll();
+                        }
+                    }
+                    if (camera == null) camera = provider.bindToLifecycle(getActivity(), selector, preview, analysis);
                     sensorDegrees = camera.getCameraInfo().getSensorRotationDegrees();
                     applyTransform();
                     JSObject out = new JSObject();
@@ -643,6 +1038,7 @@ public class NativePosePlugin extends Plugin {
                     out.put("model", model);
                     out.put("delegate", delegate);
                     out.put("cores", Runtime.getRuntime().availableProcessors());
+                    out.put("clip", videoCapture != null);
                     call.resolve(out);
                 } catch (Throwable error) {
                     Log.e(TAG, "bind", error);
@@ -656,6 +1052,8 @@ public class NativePosePlugin extends Plugin {
     }
 
     private void unbindCamera() {
+        stopRecordingNow();
+        videoCapture = null;
         if (analysis != null) analysis.clearAnalyzer();
         if (provider != null) {
             try {
@@ -867,6 +1265,7 @@ public class NativePosePlugin extends Plugin {
         int rotation = displayRotation();
         if (preview != null) preview.setTargetRotation(rotation);
         if (analysis != null) analysis.setTargetRotation(rotation);
+        if (videoCapture != null) videoCapture.setTargetRotation(rotation);
         // A half turn (one landscape to the other) changes no size, so no layout pass redraws it.
         applyTransform();
     }
@@ -895,5 +1294,152 @@ public class NativePosePlugin extends Plugin {
         DisplayManager displays = (DisplayManager) getContext().getSystemService(Context.DISPLAY_SERVICE);
         if (displays != null) displays.unregisterDisplayListener(rotationListener);
         rotationListener = null;
+    }
+
+    /** Worker thread: the closer-look and precise models, and the crop bitmap. */
+    private void closeStillModels() {
+        closeQuietly(cropFollow);
+        closeQuietly(cropSearch);
+        closeQuietly(preciseStill);
+        cropFollow = null;
+        cropSearch = null;
+        preciseStill = null;
+        if (cropFrame != null) {
+            cropFrame.recycle();
+            cropFrame = null;
+            cropCanvas = null;
+        }
+    }
+
+    /** Main thread. Ends a recording; its Finalize event hands the file to a waiting stopClip. */
+    private void stopRecordingNow() {
+        Recording recording = activeRecording;
+        if (recording == null) return;
+        try {
+            recording.stop();
+        } catch (Throwable ignored) {
+            // Already stopped.
+        }
+    }
+
+    /** Main thread. A finished recording: to the stopClip that asked, or kept for the next one. */
+    private void onVideoEvent(VideoRecordEvent event) {
+        if (!(event instanceof VideoRecordEvent.Finalize)) return;
+        VideoRecordEvent.Finalize done = (VideoRecordEvent.Finalize) event;
+        activeRecording = null;
+        // The camera closing under the recording (SOURCE_INACTIVE) still leaves a playable file.
+        boolean usable = !done.hasError() || done.getError() == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE;
+        String path = usable && clipFile != null && clipFile.length() > 0 ? clipFile.getAbsolutePath() : null;
+        if (done.hasError()) Log.w(TAG, "clip ended with error " + done.getError(), done.getCause());
+        PluginCall call = clipStopCall;
+        clipStopCall = null;
+        if (call == null) {
+            finishedClip = path;
+            return;
+        }
+        JSObject out = new JSObject();
+        if (path != null) out.put("path", path);
+        call.resolve(out);
+    }
+
+    private void pushRing(Bitmap src, long captureRtNs) {
+        int longSide = Math.max(src.getWidth(), src.getHeight());
+        float scale = Math.min(1f, 640f / longSide);
+        int w = Math.max(1, Math.round(src.getWidth() * scale));
+        int h = Math.max(1, Math.round(src.getHeight() * scale));
+        Bitmap small = scale >= 0.999f ? src : Bitmap.createScaledBitmap(src, w, h, true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(48 << 10);
+        small.compress(Bitmap.CompressFormat.JPEG, 70, out);
+        if (small != src) small.recycle();
+        RingShot shot = new RingShot();
+        shot.captureRtMs = captureRtNs / 1_000_000d;
+        shot.jpeg = out.toByteArray();
+        shot.w = w;
+        shot.h = h;
+        ring.addLast(shot);
+        while (ring.size() > Math.max(1, ringLimit)) ring.removeFirst();
+    }
+
+    private static void resolveJpeg(PluginCall call, Bitmap still, int quality, double captureRt) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(96 << 10);
+        still.compress(Bitmap.CompressFormat.JPEG, quality, out);
+        JSObject data = new JSObject();
+        data.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+        data.put("width", still.getWidth());
+        data.put("height", still.getHeight());
+        data.put("captureRt", captureRt);
+        call.resolve(data);
+    }
+
+    /** 8-bit person probabilities, row-major, or an empty string when the model returned no mask. */
+    private static String maskBytes(PoseLandmarkerResult result) {
+        if (result == null || !result.segmentationMasks().isPresent() || result.segmentationMasks().get().isEmpty()) return "";
+        MPImage mask = result.segmentationMasks().get().get(0);
+        ByteBuffer buffer = ByteBufferExtractor.extract(mask).order(ByteOrder.nativeOrder());
+        buffer.rewind();
+        int n = mask.getWidth() * mask.getHeight();
+        byte[] bytes = new byte[n];
+        List<com.google.mediapipe.framework.image.MPImageProperties> kinds = mask.getContainedImageProperties();
+        int format = kinds.isEmpty() ? MPImage.IMAGE_FORMAT_UNKNOWN : kinds.get(0).getImageFormat();
+        if (format == MPImage.IMAGE_FORMAT_VEC32F1) {
+            FloatBuffer floats = buffer.asFloatBuffer();
+            int count = Math.min(n, floats.remaining());
+            for (int i = 0; i < count; i++) {
+                float v = floats.get(i);
+                if (v < 0f) v = 0f;
+                if (v > 1f) v = 1f;
+                bytes[i] = (byte) Math.round(v * 255f);
+            }
+        } else {
+            int count = Math.min(n, buffer.remaining());
+            buffer.get(bytes, 0, count);
+        }
+        return Base64.encodeToString(bytes, Base64.NO_WRAP);
+    }
+
+    private static String greyBytes(Bitmap src, int x, int y, int w, int h) {
+        int[] pixels = new int[w * h];
+        src.getPixels(pixels, 0, w, x, y, w, h);
+        byte[] grey = new byte[w * h];
+        for (int i = 0; i < pixels.length; i++) {
+            int p = pixels[i];
+            int r = (p >> 16) & 0xff;
+            int g = (p >> 8) & 0xff;
+            int b = p & 0xff;
+            grey[i] = (byte) ((r * 77 + g * 150 + b * 29) >> 8);
+        }
+        return Base64.encodeToString(grey, Base64.NO_WRAP);
+    }
+
+    private static boolean flag(PluginCall call, String name) {
+        Boolean value = call.getBoolean(name, Boolean.FALSE);
+        return value != null && value;
+    }
+
+    private static int clampInt(int value, int lo, int hi) {
+        if (hi < lo) return lo;
+        return Math.max(lo, Math.min(hi, value));
+    }
+
+    private static final class RingShot {
+        double captureRtMs;
+        byte[] jpeg;
+        int w;
+        int h;
+    }
+
+    /** A square to look at closer, in analysis-frame pixels. Immutable: the worker reads it lock-free. */
+    private static final class ZoomAsk {
+        final boolean follow;
+        final int x;
+        final int y;
+        final int s;
+
+        ZoomAsk(boolean follow, int x, int y, int s) {
+            this.follow = follow;
+            this.x = x;
+            this.y = y;
+            this.s = s;
+        }
     }
 }
