@@ -30,6 +30,7 @@ import {
   nativePoseFor,
   nextBackend,
   rectOf,
+  releaseLeftoverCamera,
   storeBackend,
   storedBackend,
   type NativeFrame,
@@ -106,6 +107,16 @@ const LOW_BATTERY_PCT = 20;
  * already hot (and slowed down) when the attempt starts.
  */
 const IDLE_POSE_MS = 100;
+/**
+ * On those screens a slow phone runs the model at most once per this many times its own frame
+ * work, so the page keeps about half of each second for the sensors, the marks and the taps. On
+ * a budget Android phone the model blocks the page for 130–230 ms a frame, and with nothing in
+ * between, the tilt and motion readings reached the page 4–5 times a second instead of 60. A
+ * phone whose frame work is under 50 ms keeps IDLE_POSE_MS.
+ */
+const IDLE_PACE = 2;
+/** On <html> while this screen is open (app/globals.css). */
+const CAMERA_OPEN_CLASS = "av-camera-open";
 /**
  * Precise looks that fail in a row before the full model is made again (a lost GPU context). A
  * second remake in one session moves it to the other delegate.
@@ -311,6 +322,15 @@ export function CaptureScreen({
     setMounted(true);
   }, []);
 
+  // While the camera screen is open, globals.css drops the page-wide film grain: blended over a
+  // moving picture, it is redrawn on every camera frame, and on a budget phone the GPU that draws
+  // the preview also copies each frame in for the pose model.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add(CAMERA_OPEN_CLASS);
+    return () => root.classList.remove(CAMERA_OPEN_CLASS);
+  }, []);
+
   // Phone hold direction from the viewport — not the camera buffer. Many phones hand back a
   // landscape stream while the UI is upright; using frame size falsely warned on Height.
   useEffect(() => {
@@ -378,6 +398,8 @@ export function CaptureScreen({
           if (short < 700) setFileNote(t("This video is below 720p, so the result may be less exact."));
         } else {
           // Same live path for every AI test (height included): video-only preview, orientation from the plan.
+          await releaseLeftoverCamera();
+          if (cancelled) return;
           const opened = await openCamera(liveCameraRequest("environment"));
           if (cancelled) {
             stopStream(opened.stream);
@@ -849,12 +871,23 @@ export function CaptureScreen({
       }
     }
 
-    // Setup and marking screens: the model runs ten times a second (IDLE_POSE_MS), the overlay
-    // (marks, loupe aim) on every frame. The native camera paces itself (the rate effect).
+    // Setup and marking screens: the model runs ten times a second (IDLE_POSE_MS), or less on a
+    // phone where a frame's work is slow (IDLE_PACE), and the overlay (marks, loupe aim) on every
+    // frame. The native camera paces itself (the rate effect) and never blocks the page. While
+    // the phone's delegates are still being timed and somebody is in view (the only frames the
+    // timing counts), a slow phone runs the model back to back as in an attempt: with gaps between
+    // frames the GPU gets idle time it never gets during one, and the delegate kept should be the
+    // faster one in an attempt.
     const idleStage = stageStateRef.current === "setup" || stageStateRef.current === "calibrate";
-    if (!nat && idleStage && now - poseAtRef.current < IDLE_POSE_MS) {
-      draw();
-      return;
+    if (!nat && idleStage) {
+      const timedNow = !!liveRef.current?.timing && (!!trackedRef.current.athlete || trackedRef.current.others.length > 0);
+      const work = workRef.current;
+      const workMs = work.length ? work.reduce((a, b) => a + b, 0) / work.length : 0;
+      const gap = timedNow ? IDLE_POSE_MS : Math.max(IDLE_POSE_MS, IDLE_PACE * workMs);
+      if (now - poseAtRef.current < gap) {
+        draw();
+        return;
+      }
     }
     poseAtRef.current = now;
 
@@ -911,8 +944,10 @@ export function CaptureScreen({
     if (nat) motion = nat.motion;
     else if (motionRef.current) motion = motionRef.current.sample(video, { x: 0, y: 0, w: tick.width, h: tick.height });
 
-    // No ring on the native path yet (sit-ups keeps none): its still is the last frame.
-    if (plan.keyFrames && !nat) keepRingFrame(ringRef.current, ringIndexRef, plan.keyFrames, plan.keyFrameGapMs ?? RING_MIN_GAP_MS, video, tick);
+    // No ring on the native path yet (sit-ups keeps none): its still is the last frame. Starting
+    // an attempt empties the ring, so frames are kept only during one: before, each copy only cost
+    // GPU time the camera preview and the model need on a budget phone.
+    if (plan.keyFrames && !nat && BUSY.has(stageStateRef.current)) keepRingFrame(ringRef.current, ringIndexRef, plan.keyFrames, plan.keyFrameGapMs ?? RING_MIN_GAP_MS, video, tick);
 
     const analyzer = analyzerRef.current;
     const current = stageStateRef.current;

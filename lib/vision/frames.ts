@@ -190,8 +190,17 @@ export async function openCamera(request: CameraRequest): Promise<OpenCamera> {
 /**
  * Asks an open camera for a sharper mode, for tests that read a still frame against a scale
  * (height). Opening with width/height constraints made some WebViews pick cropped modes like
- * 960×443, so the stream is opened plainly and only then asked for more. Anything that is not a
- * normal 4:3 or 16:9 mode, or not sharper, is undone. Returns the new size, or null if unchanged.
+ * 960×443, so the stream is opened plainly and only then asked for more. A new mode is kept only
+ * if it is sharper, a normal 4:3 or 16:9 mode, and turned the same way as before; otherwise the
+ * old size is asked for again. Returns the new size, or null if unchanged.
+ *
+ * Chrome on Android reports the turned size (480×640 in portrait) but matches a request against
+ * the camera's own landscape modes, then crops the picture to fit. Asked for 960×1280 in portrait,
+ * the SM-A176W gave 1280×960 cut from the middle of the upright picture: 56% of its height, so
+ * the heels could drop out of view, and the lens model behind the camera distance was a third
+ * off. Asked for 1280×960, it gave the whole upright picture at 960×1280. Asked for its old
+ * 480×640, it gave another band, 640×480. So each size is asked for the way the phone reports
+ * it first, then the other way round.
  */
 export async function raiseResolution(stream: MediaStream, longSide: number): Promise<{ width: number; height: number } | null> {
   const track = stream.getVideoTracks()[0];
@@ -200,27 +209,46 @@ export async function raiseResolution(stream: MediaStream, longSide: number): Pr
   const bw = before.width ?? 0;
   const bh = before.height ?? 0;
   if (!bw || !bh || Math.max(bw, bh) >= longSide * 0.95) return null;
-  // Same orientation as the phone reports it (Safari and Chrome differ), scaled up.
   const k = longSide / Math.max(bw, bh);
   const ask = (w: number, h: number) =>
     Promise.race([
       track.applyConstraints({ width: { ideal: w }, height: { ideal: h } }),
-      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 2500)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 2500)),
     ]);
-  try {
-    await ask(Math.round(bw * k), Math.round(bh * k));
-  } catch {
-    return null;
+  const now = () => {
+    const s = track.getSettings();
+    return { width: s.width ?? 0, height: s.height ?? 0 };
+  };
+  // A mode turned the other way is a band cut across the picture.
+  const turnedAsBefore = (w: number, h: number) => w > 0 && h > 0 && (w > h) === (bw > bh);
+  const sharper = (w: number, h: number) => {
+    const ratio = Math.max(w, h) / Math.min(w, h);
+    return turnedAsBefore(w, h) && ratio > 1.3 && ratio < 1.8 && Math.max(w, h) > Math.max(bw, bh);
+  };
+  for (const [w, h] of [
+    [bw * k, bh * k],
+    [bh * k, bw * k],
+  ]) {
+    try {
+      await ask(Math.round(w), Math.round(h));
+    } catch {
+      break;
+    }
+    const got = now();
+    if (sharper(got.width, got.height)) return got;
   }
-  const after = track.getSettings();
-  const aw = after.width ?? 0;
-  const ah = after.height ?? 0;
-  const ratio = aw && ah ? Math.max(aw, ah) / Math.min(aw, ah) : 0;
-  if (ratio > 1.3 && ratio < 1.8 && Math.max(aw, ah) > Math.max(bw, bh)) return { width: aw, height: ah };
-  try {
-    await ask(bw, bh);
-  } catch {
-    // Keep whatever mode the camera is in now.
+  for (const [w, h] of [
+    [bw, bh],
+    [bh, bw],
+  ]) {
+    try {
+      await ask(w, h);
+    } catch {
+      // Keep whatever mode the camera is in now.
+      return null;
+    }
+    const got = now();
+    if (turnedAsBefore(got.width, got.height)) break;
   }
   return null;
 }

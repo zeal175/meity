@@ -72,6 +72,9 @@ body::before {
   background-size: 160px 160px;
   mix-blend-mode: overlay;
 }
+/* Not over the camera screen (CaptureScreen sets the class): blended over a moving picture, the
+   grain is redrawn on every camera frame, which a budget phone's GPU cannot spare. */
+html.av-camera-open body::before { display: none; }
 
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 {
@@ -1826,11 +1829,11 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
   max-width: 560px;
   padding: 10px 14px 10px 10px;
   border-radius: 14px;
-  background: rgba(10, 10, 10, 0.86);
+  /* No backdrop blur on the camera screen: over a moving picture it is redrawn on every frame,
+     and a budget phone's GPU is already busy with the preview and the pose model's frame copies. */
+  background: rgba(10, 10, 10, 0.9);
   border: 1.5px solid var(--coach);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   animation: capture-coach-in 0.2s ease-out both;
 }
 .capture-coach.tone-bad { --coach: #f87171; }
@@ -1864,8 +1867,6 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
   background: rgba(10, 10, 10, 0.9);
   border: 1px solid rgba(255, 174, 106, 0.5);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   color: var(--ink);
 }
 .capture-markbar.is-low {
@@ -1946,8 +1947,6 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
   background: rgba(10, 10, 10, 0.92);
   border: 1px solid rgba(255, 174, 106, 0.4);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   color: var(--ink);
   animation: capture-bar-rise 0.3s var(--ease-out) both;
 }
@@ -2140,9 +2139,7 @@ html:lang(hi) h2, html:lang(hi) .capture-card-title, html:lang(hi) .capture-titl
   background: rgba(22, 22, 22, 0.96);
   border: 1px solid rgba(255, 174, 106, 0.22);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
-  -webkit-backdrop-filter: blur(12px);
   animation: capture-sheet-rise 0.42s var(--ease-out) both;
-  backdrop-filter: blur(12px);
   -webkit-user-select: text;
   user-select: text;
   color: var(--ink);

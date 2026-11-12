@@ -51,7 +51,9 @@ export function median(values: number[]): number {
 
 /**
  * Times the first delegate; if it is slow, times the other; keeps the faster. Only detections
- * that found somebody count, because with nobody in view the model skips most of its work.
+ * that found somebody count, so both delegates are timed on the same work: with nobody in view
+ * the model runs its person detector on every frame, with somebody tracked the landmark model
+ * instead, and in the two-person tests with one person in view, both.
  */
 export class DelegateProbe {
   private current: Delegate;

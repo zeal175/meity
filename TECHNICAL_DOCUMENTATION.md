@@ -34,7 +34,12 @@ and there is no server. Routes take query parameters so the export stays static:
    compilation is not timed as part of an attempt.
 2. **Frames (`lib/vision/frames.ts`).** `requestVideoFrameCallback` stamps each frame with its
    capture time (camera) or media time (file). The camera and uploaded videos go through the
-   same path. Uploaded files play at a rate the phone can keep up with.
+   same path. Uploaded files play at a rate the phone can keep up with. The camera opens with
+   the facing direction only. Height then asks for a sharper mode (`raiseResolution`, 1280 px
+   long side) and keeps it only if the picture is still turned the same way. Chrome on Android
+   reports a portrait size but matches the request against the camera's landscape modes, then
+   crops to fit. Asked for 960×1280, a Galaxy A17 gave a 1280×960 band from the middle of the
+   upright picture, 56% of its height, so the size is also asked for the other way round.
 3. **Tracking (`lib/vision/pipeline.ts`, `filters.ts`).** The athlete is chosen once and followed.
    A partner holding the feet, or a second runner, is reported separately and never counted.
    Keypoints are smoothed with a One Euro filter scaled to body size. Timing events use the raw,
@@ -56,6 +61,32 @@ and there is no server. Routes take query parameters so the export stays static:
    events and metrics, which are stored on the attempt as `details`. The analyzers never touch
    the DOM. They draw through a small `Painter` interface, so the offline checks run them
    unchanged.
+
+**Speed on budget Android phones.** On a Galaxy A17 5G (SM-A176W: Mali-G68 with two cores,
+4 GB, WebView 138), the Lite model took 140–230 ms a frame in the WebView, where iPhones reach
+20–30 fps. The causes, measured on that phone:
+
+- MediaPipe's GPU path copies each camera frame into WebGL and waits for the result with a
+  blocking `readPixels`. The same small GPU draws the live camera preview, and that alone kept it
+  98–100% busy; with the preview hidden, GPU load fell below 20%.
+- The CPU path is WebAssembly without threads, so it uses one core.
+- The two-person tests (sit-ups, 4×10 m) run the person detector on every frame while only one
+  person is in view, which added 60–95% to the model's cost (GPU 53 → 84 ms, CPU 94 → 183 ms,
+  timed without the camera).
+
+What the app does about it:
+
+- `lib/vision/speed.ts` times both delegates on live frames once per phone and keeps the faster.
+- On the setup and marking screens the model runs at most once per two of its own frame times
+  (`IDLE_PACE` in `CaptureScreen`), so the page keeps time for the sensors, the marks and taps.
+  While the phone's delegates are still being timed and somebody is in view (the only frames the
+  timing counts), it runs back to back, as in an attempt, so the delegate kept is the faster one
+  under attempt load.
+- The page-wide film grain and the backdrop blurs are off while the camera screen is open: both
+  were redrawn on every camera frame.
+- Key frames for the evidence still are copied only during an attempt.
+- The native path in [docs/native-pose.md](./docs/native-pose.md) ran the model 2.7–3.7× faster
+  on the same phone. It is a debug-only prototype for sit-ups.
 
 `TEST_BATTERY_STATUS.md` gives each test's method and its synthetic check results.
 

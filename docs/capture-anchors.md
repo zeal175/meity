@@ -20,7 +20,10 @@ work the same way.
 2. **While the phone turns**, each mark is moved by the rotation alone. A turn moves an image
    point by `K R K⁻¹` whatever its distance from the phone. `K` comes from the lens estimate
    `HEIGHT.focalPerLongSide`, and `R` from the change in orientation since the tap, with the
-   axes swapped to match the screen orientation. Only the rear camera is followed.
+   axes swapped to match the screen orientation. Only the rear camera is followed. The estimate
+   assumes the whole picture: until 12 Nov, height on Android got a 1280×960 band cut from the
+   middle of the upright picture, which made the real focal length a third longer than `K` said
+   (see `raiseResolution` in `lib/vision/frames.ts`).
 3. **When the phone settles** (under 0.3° of change for 400 ms), each textured mark is searched
    for within 18 px of its predicted spot by normalized cross-correlation. A match must score at
    least 0.8 and beat the best match elsewhere by 0.1. The search always uses the crop from the
