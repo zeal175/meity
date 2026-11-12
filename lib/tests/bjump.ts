@@ -18,6 +18,12 @@ import { qualityLabel, recaptureOutcome, type Analyzer, type AnalyzerFrame, type
  * parallel to the take-off line, which removes most of the side-offset error.
  *
  * Take-off and landing come from the lowest foot point leaving and returning to the floor line.
+ * The floor line follows the standing feet with a short lag (floorLagMs), so the frames of the
+ * take-off itself never move it, and a line first set while the athlete walked in corrects
+ * itself. A jump the floor line misses (feet lost to motion blur in the air, a slow phone with two
+ * frames of flight) is still seen from the feet themselves: standing at the line, then settled
+ * again at least minJumpCm further along the tape soon after.
+ *
  * After landing, the full model's person mask gives the rear edge of the feet on the ground in a
  * few frames; the nearest reading is the score. A hand or the seat touching down behind the heels
  * is the nearer contact and is measured instead, as the handbook says.
@@ -28,14 +34,27 @@ export const BJUMP = {
   /** Lowest foot point above the floor line (cm) that means airborne. */
   airCm: 3,
   minFlightMs: 180,
-  maxFlightMs: 1200,
+  maxFlightMs: 1500,
   /** Landing window in which the contact is read (ms after landing). */
   settleFromMs: 150,
   settleToMs: 900,
   preciseEveryMs: 110,
   toeToleranceCm: 2,
   toeWindowMs: 600,
-  floorWindowMs: 1200,
+  floorWindowMs: 1500,
+  /** The floor line is set from frames at least this old, so a take-off does not lift it. */
+  floorLagMs: 300,
+  /** The standing feet are read from this window before now (ms), for the jump seen from the feet. */
+  standFromMs: 1000,
+  standToMs: 250,
+  /** Feet that stay within this (cm) for settleMs have landed. */
+  settleCm: 6,
+  settleMs: 250,
+  /** Standing within this of the take-off line (cm, rear of the feet) to count as at the line. */
+  standBehindCm: 80,
+  standAheadCm: 15,
+  /** From leaving the standing spot to settling again: longer is a walk, not a jump (ms). */
+  maxShiftMs: 1500,
   /** A wrist this close to the floor (cm) counts as a hand down. */
   handDownCm: 8,
   /** Hip this close to the floor (cm) counts as sitting back. */
@@ -67,6 +86,16 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
 
   const floor: Array<{ t: number; x: number; y: number }> = [];
   let floorAt: Vec | null = null;
+  /** Rear of the feet along the tape (cm), every frame they are seen. */
+  const along: Array<{ t: number; cm: number }> = [];
+  /** Where the feet stood when the jump began, for the landing seen from the feet. */
+  let standAtTakeoff: number | null = null;
+  /** The jump was seen from the feet moving along the tape, not from them leaving the floor. */
+  let byShift = false;
+  /** Time between frames (ms, median of the last few): a slow phone needs longer windows. */
+  const gaps: number[] = [];
+  let lastFrameT: number | null = null;
+  const frameGap = () => (gaps.length ? median(gaps) : 33);
   const toes: Array<{ t: number; cm: number }> = [];
   let toeNow: number | null = null;
   let prev: { t: number; rise: number | null } | null = null;
@@ -115,6 +144,75 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
     return fy == null ? null : (fy - p.y) / ppcAt(p);
   }
 
+  /** Rear of the feet along the tape: the heels, or the ankles when the heels are not seen. */
+  function feetAlong(pose: Pose): number | null {
+    if (!gs) return null;
+    const k = pose.kp;
+    const heels = [k[29], k[30]].filter((p) => seen(p, 0.3));
+    const pts = heels.length ? heels : [k[27], k[28]].filter((p) => seen(p, 0.3));
+    if (!pts.length) return null;
+    return Math.min(...pts.map((p) => gs.read(p)));
+  }
+
+  /** Where the feet stood a moment ago (median), or null without enough frames. */
+  function standingCm(t: number): number | null {
+    const window = along.filter((a) => t - a.t >= BJUMP.standToMs && t - a.t <= BJUMP.standFromMs);
+    return window.length >= 2 ? median(window.map((a) => a.cm)) : null;
+  }
+
+  /**
+   * The feet have stayed put for settleMs: when that began and where, or null. Needs at least
+   * two frames, so it works on a phone that keeps up only a few frames a second.
+   */
+  function settled(t: number): { t: number; cm: number } | null {
+    const gap = frameGap();
+    const recent = along.filter((a) => t - a.t <= Math.max(BJUMP.settleMs, 2.2 * gap));
+    const span = gap > BJUMP.settleMs * 0.4 ? gap * 0.9 : BJUMP.settleMs * 0.6;
+    if (recent.length < 2 || t - recent[0].t < span) return null;
+    const cms = recent.map((a) => a.cm);
+    if (Math.max(...cms) - Math.min(...cms) > BJUMP.settleCm) return null;
+    return { t: recent[0].t, cm: median(cms) };
+  }
+
+  /** The last time the feet were still at the standing spot `stand`. */
+  function leftStandAt(stand: number, before: number): number | null {
+    for (let i = along.length - 1; i >= 0; i--) {
+      if (along[i].t < before && Math.abs(along[i].cm - stand) <= BJUMP.settleCm) return along[i].t;
+    }
+    return null;
+  }
+
+  /**
+   * Landed at `at`. A "take-off" that came down where it left (a hop on the spot, the arm swing,
+   * a floor line still settling) was not the jump: back to waiting for it, and false is returned.
+   */
+  function land(t: number, at: number, feetNow: number | null): boolean {
+    if (standAtTakeoff != null && feetNow != null && feetNow - standAtTakeoff < BJUMP.minJumpCm / 2) {
+      backToReady();
+      return false;
+    }
+    landing = { t: at };
+    landCandidate = null;
+    phase = "landed";
+    say("Hold the landing", "info", t);
+    if (toeCm != null) {
+      toeOver = toeCm > BJUMP.toeToleranceCm;
+      if (toeOver) emit(t, "foul", "Toes over the take-off line", false, Math.round(toeCm));
+    }
+    return true;
+  }
+
+  function backToReady() {
+    takeoff = null;
+    landing = null;
+    landCandidate = null;
+    candidate = null;
+    standAtTakeoff = null;
+    toeCm = null;
+    byShift = false;
+    phase = "ready";
+  }
+
   /** The reading taken as the contact: the middle of the nearest half, so one stray mask pixel cannot set it. */
   function nearest(reads: Read[]): Read | null {
     if (!reads.length) return null;
@@ -140,6 +238,11 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
     },
     push(frame: AnalyzerFrame) {
       const t = frame.t;
+      if (lastFrameT != null && t > lastFrameT) {
+        gaps.push(t - lastFrameT);
+        if (gaps.length > 10) gaps.shift();
+      }
+      lastFrameT = t;
       athlete = frame.athlete;
       const pose = frame.raw ?? frame.athlete;
       const running = startT != null && !finished;
@@ -157,16 +260,22 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
       const toePts = [k[31], k[32]].filter((p) => seen(p, 0.35));
       toeNow = toePts.length ? Math.max(...toePts.map((p) => gs.read(p))) : null;
 
-      // Floor line from the standing feet, before take-off.
+      // Floor line from the standing feet, before take-off: the median of frames between
+      // floorLagMs and floorWindowMs old, so the take-off's own frames never lift it and a line
+      // first set from feet walking in follows them once they stand still.
       if (phase === "ready" && low) {
-        const r = riseOf(low);
-        if (r == null || Math.abs(r) < BJUMP.airCm * 0.6) {
-          floor.push({ t, x: low.x, y: low.y });
-          while (floor.length && t - floor[0].t > BJUMP.floorWindowMs) floor.shift();
-          floorAt = { x: median(floor.map((f) => f.x)), y: median(floor.map((f) => f.y)) };
-        }
+        floor.push({ t, x: low.x, y: low.y });
+        while (floor.length && t - floor[0].t > BJUMP.floorWindowMs) floor.shift();
+        const settledFloor = floor.filter((f) => t - f.t >= BJUMP.floorLagMs);
+        const use = settledFloor.length >= 2 ? settledFloor : floorAt ? [] : floor;
+        if (use.length) floorAt = { x: median(use.map((f) => f.x)), y: median(use.map((f) => f.y)) };
       }
       const rise = low ? riseOf(low) : null;
+      const alongNow = feetAlong(pose);
+      if (alongNow != null) {
+        along.push({ t, cm: alongNow });
+        while (along.length && t - along[0].t > BJUMP.standFromMs + BJUMP.maxShiftMs) along.shift();
+      }
 
       if (!running) {
         prev = { t, rise };
@@ -178,20 +287,34 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
           toes.push({ t, cm: toeNow });
           while (toes.length && t - toes[0].t > BJUMP.toeWindowMs) toes.shift();
         }
-        if (rise != null && rise > BJUMP.airCm) {
-          if (!candidate) {
-            const at = prev && prev.rise != null && prev.rise <= BJUMP.airCm ? crossingTime(prev.t, prev.rise, t, rise, BJUMP.airCm) : prev ? (prev.t + t) / 2 : t;
-            candidate = { t, at };
+        // The jump seen from the feet: they stood at the line, and have settled again at least
+        // minJumpCm further along the tape, soon after leaving their spot.
+        const stand = standingCm(t);
+        const rest = settled(t);
+        if (stand != null && rest && stand >= -BJUMP.standBehindCm && stand <= BJUMP.standAheadCm && rest.cm - stand >= BJUMP.minJumpCm) {
+          const left = leftStandAt(stand, rest.t);
+          if (left != null && rest.t - left <= BJUMP.maxShiftMs && rest.t - left >= BJUMP.minFlightMs) {
+            takeoff = { t: left };
+            standAtTakeoff = stand;
+            byShift = true;
+            candidate = null;
+            toeCm = toes.length >= 3 ? median(toes.map((s) => s.cm)) : null;
+            land(t, rest.t, alongNow);
+            prev = { t, rise };
+            return;
           }
-          if (t > candidate.t || (prev != null && t - prev.t >= 50)) {
+        }
+        if (rise != null && rise > BJUMP.airCm) {
+          // Only feet that were on the floor line the frame before can take off: standing feet
+          // "above" a floor line still set from the walk-in are not a jump.
+          const wasDown = prev != null && prev.rise != null && prev.rise <= BJUMP.airCm;
+          if (!candidate && wasDown) candidate = { t, at: crossingTime(prev!.t, prev!.rise!, t, rise, BJUMP.airCm) };
+          if (candidate && (t > candidate.t || (prev != null && t - prev.t >= 50))) {
             takeoff = { t: candidate.at };
+            standAtTakeoff = standingCm(t);
             candidate = null;
             phase = "air";
-            if (toes.length >= 3) {
-              toeCm = median(toes.map((s) => s.cm));
-              toeOver = toeCm > BJUMP.toeToleranceCm;
-              if (toeOver) emit(t, "foul", "Toes over the take-off line", false, Math.round(toeCm));
-            }
+            toeCm = toes.length >= 3 ? median(toes.map((s) => s.cm)) : null;
           }
         } else {
           candidate = null;
@@ -206,14 +329,24 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
             const at = prev && prev.rise != null && prev.rise >= BJUMP.airCm ? crossingTime(prev.t, prev.rise, t, rise, BJUMP.airCm) : prev ? (prev.t + t) / 2 : t;
             landCandidate = { t, at };
           }
-          if (t > landCandidate.t || (prev != null && t - prev.t >= 50)) {
-            landing = { t: landCandidate.at };
-            landCandidate = null;
-            phase = "landed";
-            say("Hold the landing", "info", t);
-          }
+          if (t > landCandidate.t || (prev != null && t - prev.t >= 50)) land(t, landCandidate.at, alongNow);
         } else {
           landCandidate = null;
+          // A floor line a little off along the tape can keep the landed feet "in the air": feet
+          // settled well along the tape have landed all the same.
+          const rest = settled(t);
+          if (rest && standAtTakeoff != null && rest.cm - standAtTakeoff >= BJUMP.minJumpCm && rest.t - takeoff.t >= BJUMP.minFlightMs) {
+            byShift = true;
+            land(t, rest.t, alongNow);
+            prev = { t, rise };
+            return;
+          }
+          // Still on the spot it "left" from: no jump yet.
+          if (rest && standAtTakeoff != null && Math.abs(rest.cm - standAtTakeoff) <= BJUMP.settleCm && t - takeoff.t > 600) {
+            backToReady();
+            prev = { t, rise };
+            return;
+          }
           if (t - takeoff.t > BJUMP.maxFlightMs) {
             lostInAir = true;
             finished = true;
@@ -341,6 +474,7 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
       if (spread != null && spread > 6) score *= 0.85;
       if (gs.scale.kind !== "projective") score *= 0.9;
       if (toeCm == null) score *= 0.9;
+      if (byShift) score *= 0.9;
       const notes: string[] = [];
       if (c.by === "hand") notes.push("A hand touched down behind the heels; measured to the hand.");
       if (c.by === "seat") notes.push("Sat back on landing; measured to the seat. Check on the mat.");
@@ -356,7 +490,7 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
             : c.by === "hand"
               ? `${c.read.cm.toFixed(0)} cm from the take-off line to the hand.`
               : `${c.read.cm.toFixed(0)} cm from the take-off line to the seat.`,
-          `Flight ${(flightMs / 1000).toFixed(2)} s.`,
+          byShift ? "The take-off was seen from the feet moving, so the flight time is rough." : `Flight ${(flightMs / 1000).toFixed(2)} s.`,
           ...notes,
         ].join(" "),
         confidence: Math.round(clamp(score, 0, 100)),
@@ -367,6 +501,7 @@ export function createBroadJump(options: { calibration: Calibration }): Analyzer
           fromMask: c.fromMask,
           maskReads: precise.length,
           flightMs: Math.round(flightMs),
+          seenBy: byShift ? "feet-moved" : "feet-left-floor",
           toeAtTakeoffCm: toeCm == null ? null : Math.round(toeCm * 10) / 10,
           slideCm: spread == null ? null : Math.round(spread),
           scale: gs.scale.kind,

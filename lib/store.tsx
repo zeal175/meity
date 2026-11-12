@@ -40,6 +40,7 @@ export function normalize(raw: unknown): DB {
     ...base,
     ...parsed,
     session: parsed.session ?? null,
+    accounts: parsed.accounts ?? [],
     athletes: (parsed.athletes ?? []).map((athlete) => normalizeAthlete(athlete)),
     consents: parsed.consents ?? [],
     assessments: parsed.assessments ?? [],

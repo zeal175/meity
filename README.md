@@ -42,6 +42,10 @@ The app also does the following:
 - **Volume key or remote.** On the ready screen, a volume key or a Bluetooth selfie remote
   starts the attempt.
 - **Phone health.** The camera screen warns when the phone is hot or the battery is low.
+- **Screen turns with the phone.** On Android, while a filmed test is open, the screen follows
+  how the phone is held even with the rotation lock on, so the sideways tests can start. On an
+  iPhone or in a browser, where the app cannot do that, it says when the rotation lock is in the
+  way.
 - **Saved video.** Each attempt is saved on the phone as an MP4, or WebM where the phone cannot
   record MP4. The clip starts with the coach saying the athlete's name, the test and the date.
   The decisive frame is kept as an annotated still.

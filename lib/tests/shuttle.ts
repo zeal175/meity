@@ -15,9 +15,14 @@ import { qualityLabel, recaptureOutcome, type Analyzer, type AnalyzerFrame, type
  * far line, worked out at the runner's own feet row so the lane depth does not matter.
  *
  * A turn is a reversal of s near a line. Each turn needs a hand touch: a wrist low to the ground
- * (below 60% of the way from hip to ankle) at or past that line within 0.6 s of the turn. The
+ * (below half of the way from hip to ankle) at or past that line within 0.8 s of the turn. The
  * finish is the chest crossing the start line's plane on the fourth leg, interpolated between
  * frames. The clock runs from GO on the app's countdown.
+ *
+ * A runner 9 m away is small, and on a slow phone a turn is two or three frames: the model loses
+ * them for a moment, often at the turn itself. A short loss does not end the run (lostMs). A
+ * runner who comes back heading the other way turned out of view: the turn counts, and its touch
+ * is reported as not seen (for the coach to confirm) rather than as missed.
  */
 export const SHUTTLE_MODEL = "shuttle-touch-1";
 
@@ -27,12 +32,22 @@ export const SHUTTLE = {
   turnZone: 0.15,
   /** Distance back from the extreme (share) that confirms a turn. */
   turnBack: 0.08,
-  touchWindowMs: 600,
-  /** How far short of the line (share of 10 m, 0.03 = 30 cm) a low wrist still counts as touching it. */
-  touchTolerance: 0.03,
-  lowShare: 0.6,
+  touchWindowMs: 800,
+  /**
+   * How far short of the line (share of 10 m, 0.05 = 50 cm) a low wrist still counts as touching
+   * it: the wrist is a hand's length behind the fingers, and a runner 9 m away has landmarks that
+   * move ±20 cm on their own.
+   */
+  touchTolerance: 0.05,
+  /** A torso that went past the line, and a low wrist this near it (share): touched. */
+  pastLineTolerance: 0.1,
+  lowShare: 0.5,
   chestLead: 0.18,
-  lostMs: 1000,
+  /** Out of view this long (ms) and this many frames ends the attempt. */
+  lostMs: 3000,
+  lostFrames: 12,
+  /** No frames of the runner for this long (ms, or 2.5 frame gaps on a slow phone) after the furthest point: the turn was out of view. */
+  gapMs: 400,
   falseStartShare: 0.08,
   minSeconds: 6,
 } as const;
@@ -48,7 +63,9 @@ interface Sample {
 interface Leg {
   to: "far" | "start";
   turnT: number | null;
+  /** Null until the turn; null after it when the turn was out of view (not seen, not missed). */
   touched: boolean | null;
+  unseen: boolean;
 }
 
 export function createShuttle(options: { calibration: Calibration }): Analyzer {
@@ -63,13 +80,20 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
   let lastSeen: number | null = null;
   const samples: Sample[] = [];
   const legs: Leg[] = [
-    { to: "far", turnT: null, touched: null },
-    { to: "start", turnT: null, touched: null },
-    { to: "far", turnT: null, touched: null },
-    { to: "start", turnT: null, touched: null },
+    { to: "far", turnT: null, touched: null, unseen: false },
+    { to: "start", turnT: null, touched: null, unseen: false },
+    { to: "far", turnT: null, touched: null, unseen: false },
+    { to: "start", turnT: null, touched: null, unseen: false },
   ];
   let leg = 0;
-  let extreme: { t: number; s: number } | null = null;
+  /** The furthest point on this leg, and the longest gap in the runner's frames since it. */
+  let extreme: { t: number; s: number; gap: { from: number; to: number } | null } | null = null;
+  let missFrames = 0;
+  let lastSampleT: number | null = null;
+  const gaps: number[] = [];
+  let lastFrameT: number | null = null;
+  /** The finish was crossed out of view: the time between the frames either side is a guess. */
+  let finishGapMs = 0;
   let finishT: number | null = null;
   let falseStart = false;
   let sAtGo: number | null = null;
@@ -121,7 +145,7 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
     const lowY = hc.y + SHUTTLE.lowShare * (ankleY - hc.y);
     let lowWrist: number | null = null;
     for (const w of [k[15], k[16], k[19], k[20]]) {
-      if (!seen(w, 0.3) || w.y < lowY) continue;
+      if (!seen(w, 0.2) || w.y < lowY) continue;
       const ws = progress(w.x, feetY);
       if (lowWrist == null) lowWrist = ws;
       else lowWrist = heading === 1 ? Math.max(lowWrist, ws) : Math.min(lowWrist, ws);
@@ -129,9 +153,12 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
     return { s, front, lowWrist, feet: { x: feetX, y: feetY } };
   }
 
+  const frameGap = () => (gaps.length ? [...gaps].sort((x, y) => x - y)[Math.floor(gaps.length / 2)] : 33);
+  const gapLimit = () => Math.max(SHUTTLE.gapMs, 2.5 * frameGap());
+
   /** Was a hand down at the line within the window around the turn? */
-  function touchedAt(turnT: number, line: "far" | "start"): boolean {
-    const tol = SHUTTLE.touchTolerance;
+  function touchedAt(turnT: number, line: "far" | "start", pastLine: boolean): boolean {
+    const tol = pastLine ? SHUTTLE.pastLineTolerance : SHUTTLE.touchTolerance;
     return samples.some(
       (x) =>
         Math.abs(x.t - turnT) <= SHUTTLE.touchWindowMs &&
@@ -147,18 +174,25 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
     },
     push(frame: AnalyzerFrame) {
       const t = frame.t;
+      if (lastFrameT != null && t > lastFrameT) {
+        gaps.push(t - lastFrameT);
+        if (gaps.length > 15) gaps.shift();
+      }
+      lastFrameT = t;
       athlete = frame.athlete;
       const running = startT != null && !finished;
       if (running) frames += 1;
       const pose = frame.raw ?? frame.athlete;
       const m = ok && pose ? measure(pose) : null;
       if (!m) {
-        if (running && lastSeen != null && t - lastSeen > SHUTTLE.lostMs && leg > 0) {
+        if (running) missFrames += 1;
+        if (running && lastSeen != null && t - lastSeen > SHUTTLE.lostMs && missFrames >= SHUTTLE.lostFrames && leg > 0) {
           lost = true;
           finished = true;
         }
         return;
       }
+      missFrames = 0;
       sNow = m.s;
       lastFeet = m.feet;
       if (!running) return;
@@ -170,22 +204,38 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
       }
       samples.push({ t, s: m.s, front: m.front, lowWrist: m.lowWrist });
       while (samples.length && t - samples[0].t > 3000) samples.shift();
+      // A gap in the runner's frames since the furthest point: they may have turned in it.
+      if (extreme && lastSampleT != null && lastSampleT >= extreme.t && t - lastSampleT >= gapLimit()) {
+        if (!extreme.gap || t - lastSampleT > extreme.gap.to - extreme.gap.from) extreme.gap = { from: lastSampleT, to: t };
+      }
+      const sampleGap = lastSampleT == null ? 0 : t - lastSampleT;
+      lastSampleT = t;
 
       const current = legs[leg];
       if (leg < 3) {
         // Turns: furthest point reached near the target line, then clearly heading back.
         const far = current.to === "far";
-        if (!extreme || (far ? m.s > extreme.s : m.s < extreme.s)) extreme = { t, s: m.s };
+        if (!extreme || (far ? m.s > extreme.s : m.s < extreme.s)) extreme = { t, s: m.s, gap: null };
         const nearLine = far ? extreme.s >= 1 - SHUTTLE.turnZone : extreme.s <= SHUTTLE.turnZone;
         const back = far ? extreme.s - m.s : m.s - extreme.s;
         if (back >= SHUTTLE.turnBack) {
-          current.turnT = extreme.t;
-          current.touched = nearLine && touchedAt(extreme.t, current.to);
           const where = far ? "far line" : "start line";
           const n = leg + 1;
-          if (!nearLine) emit(t, "foul", `Turned short of the ${where} (turn ${n})`, false);
-          else if (current.touched) emit(t, "touch", `Touch ${n} at the ${where}`, true);
-          else emit(t, "foul", `No hand touch at the ${where} (turn ${n})`, false);
+          const pastLine = far ? extreme.s >= 1 : extreme.s <= 0;
+          const seenTouch = touchedAt(extreme.t, current.to, pastLine);
+          if (extreme.gap && !seenTouch) {
+            // Out of view at the turn: it counts, and its touch is for the coach to confirm.
+            current.turnT = (extreme.gap.from + extreme.gap.to) / 2;
+            current.touched = null;
+            current.unseen = true;
+            emit(t, "turn", `Turn ${n} at the ${where} out of view`, true);
+          } else {
+            current.turnT = extreme.t;
+            current.touched = nearLine && seenTouch;
+            if (!nearLine) emit(t, "foul", `Turned short of the ${where} (turn ${n})`, false);
+            else if (current.touched) emit(t, "touch", `Touch ${n} at the ${where}`, true);
+            else emit(t, "foul", `No hand touch at the ${where} (turn ${n})`, false);
+          }
           leg += 1;
           extreme = null;
         }
@@ -194,6 +244,7 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
         const prev = samples[samples.length - 2];
         if (prev && prev.front > 0 && m.front <= 0) {
           finishT = crossingTime(prev.t, prev.front, t, m.front, 0);
+          if (sampleGap >= gapLimit()) finishGapMs = sampleGap;
           legs[3].turnT = finishT;
           finished = true;
           emit(t, "finish", `Finish ${((finishT - startT!) / 1000).toFixed(2)} s`, true, Math.round(finishT - startT!) / 1000);
@@ -201,7 +252,7 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
       }
     },
     view(t) {
-      const touches = legs.slice(0, 3).filter((l) => l.touched).length;
+      const touches = legs.slice(0, 3).filter((l) => l.touched || l.unseen).length;
       const checks: Check[] = [
         { id: "lines", label: "Lines marked", ok },
         { id: "athlete", label: "Athlete in view", ok: !!athlete },
@@ -241,7 +292,8 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
       }
       const seconds = (finishT - startT) / 1000;
       if (seconds < SHUTTLE.minSeconds) return recaptureOutcome("The time is too short for 40 m. Check the line taps.", SHUTTLE_MODEL, duration, events);
-      const missed = legs.slice(0, 3).findIndex((l) => !l.touched);
+      const missed = legs.slice(0, 3).findIndex((l) => !l.touched && !l.unseen);
+      const unseen = legs.slice(0, 3).flatMap((l, i) => (l.unseen ? [i + 1] : []));
       const splits: number[] = [];
       let prevT = startT;
       for (const l of legs) {
@@ -254,8 +306,12 @@ export function createShuttle(options: { calibration: Calibration }): Analyzer {
       let score = 100;
       score *= clamp(coverage, 0.5, 1);
       score *= clamp(fps / 25, 0.6, 1);
+      if (unseen.length) score *= 0.8;
+      if (finishGapMs) score *= 0.75;
       const notes: string[] = [];
       if (falseStart) notes.push("The athlete was already over the start line at GO.");
+      if (unseen.length) notes.push(`Turn ${unseen.join(" and ")} was out of view, so the hand touch there was not checked: confirm it.`);
+      if (finishGapMs) notes.push(`The finish was crossed out of view; the time is estimated from the frames ${(finishGapMs / 1000).toFixed(2)} s apart.`);
       if (fps < 20) notes.push(`Tracking ran at ${Math.round(fps)} frames a second.`);
       const invalidReason =
         missed >= 0

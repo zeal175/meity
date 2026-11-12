@@ -338,6 +338,28 @@ export function isMinor(dob: string, today = new Date()): boolean {
   return ageYears(dob, today) < 18;
 }
 
+/**
+ * Who can get a profile, in completed years on the day it is saved (the user's choice, 12 Nov
+ * 2026: the KHOJ handbook states no age limit). Under the minimum is an error, over the maximum
+ * is not eligible; either way the profile is not saved.
+ */
+export const ELIGIBLE_AGE = { min: 15, max: 18 } as const;
+
+export function ageProblem(dob: string, today = new Date()): { text: string; params?: Record<string, number> } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || !ageYears(dob, today) && dob.slice(0, 4) < "1900") {
+    return { text: "Enter a valid date of birth." };
+  }
+  const y = today.getFullYear();
+  const m = String(today.getMonth() + 1).padStart(2, "0");
+  const d = String(today.getDate()).padStart(2, "0");
+  if (dob > `${y}-${m}-${d}`) return { text: "Date of birth cannot be in the future." };
+  const age = ageYears(dob, today);
+  const params = { min: ELIGIBLE_AGE.min, max: ELIGIBLE_AGE.max, age };
+  if (age < ELIGIBLE_AGE.min) return { text: "Too young: athletes must be at least {min} years old (this date gives {age}).", params };
+  if (age > ELIGIBLE_AGE.max) return { text: "Not eligible: SAI tests here are for ages {min} to {max} (this date gives {age}).", params };
+  return null;
+}
+
 export interface Variant {
   group: AgeGroup;
   label: string;

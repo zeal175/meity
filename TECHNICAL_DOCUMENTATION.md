@@ -77,6 +77,10 @@ and there is no server. Routes take query parameters so the export stays static:
 What the app does about it:
 
 - `lib/vision/speed.ts` times both delegates on live frames once per phone and keeps the faster.
+- On the native Android path, `lib/vision/nativeDelegate.ts` does the same for the plugin's CPU and
+  GPU, between attempts. The GPU is used only after its landmarks match the CPU's on the phone's
+  own frames, with enough free memory, and only when clearly faster; a tie stays on the CPU.
+  The answer is kept per system build and app version (`docs/native-pose.md`, "The delegate").
 - On the setup and marking screens the model runs at most once per two of its own frame times
   (`IDLE_PACE` in `CaptureScreen`), so the page keeps time for the sensors, the marks and taps.
   While the phone's delegates are still being timed and somebody is in view (the only frames the
@@ -232,6 +236,15 @@ What the app does about it:
       enter keys to the page as a `captureKey` event instead of changing the volume.
     - `deviceHealth()`: battery level and charging state, and the thermal status from
       `PowerManager` on Android 10 and later.
+    - `followPhone({ on })`: while on, the activity asks for `SCREEN_ORIENTATION_SENSOR`, so the
+      screen turns with the phone even when the phone's rotation lock is on; off, it goes back
+      to what the activity asked for before. `holdScreenFollowsPhone()` in `lib/native.ts` turns
+      it on while a filmed test is open (the camera, its review and back) and off 0.6 s after
+      the last hold ends, so the camera handing over to the review does not turn the screen back
+      and forth. Without it, a sideways test on a locked phone kept asking for the phone to be
+      turned. Where the app cannot turn the screen (iPhones, browsers, older builds), the capture
+      screen compares the phone's tilt with the screen and, after 1.5 s of a phone held the
+      test's way, says that the rotation lock is on.
 - **The `NativePose` plugin (Android).** The camera and the pose models for the camera tests:
   `android/app/src/nativePose/`, built in when `nativePose=true` (the default here), registered by
   `MainActivity` when present. JS side: `lib/vision/nativePose.ts`. Its manifest overlay and

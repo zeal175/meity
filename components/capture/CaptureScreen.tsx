@@ -7,7 +7,7 @@ import { classifyDevice } from "@/lib/device";
 import { warmGeo } from "@/lib/geo";
 import { useI18n } from "@/lib/i18n";
 import { startClip, type ClipRecorder } from "@/lib/media";
-import { deviceHealth, watchCaptureKeys, type DeviceHealth } from "@/lib/native";
+import { deviceHealth, holdScreenFollowsPhone, watchCaptureKeys, type DeviceHealth } from "@/lib/native";
 import { dropPoints, emptyCalibration, formatReading, isComplete, lineKey, markKey, type Calibration } from "@/lib/tests/calibration";
 import type { CapturePlan, PlanContext } from "@/lib/tests/plans";
 import { recaptureOutcome, type Analyzer, type Check, type LiveView, type Outcome, type Painter, type PreciseFrame } from "@/lib/tests/types";
@@ -42,7 +42,7 @@ import {
 } from "@/lib/vision/nativePose";
 import { AthletePipeline } from "@/lib/vision/pipeline";
 import { getPoseEngine, releasePoseEngine, releasePoseEngines, type Delegate, type PoseEngine } from "@/lib/vision/runtime";
-import { keepAwake, motionNeedsPermission, NO_TILT, requestTiltPermission, watchTilt, type Tilt } from "@/lib/vision/sensors";
+import { keepAwake, motionNeedsPermission, NO_TILT, requestTiltPermission, screenAngle, watchTilt, type Tilt } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
 import { ANCHOR, type GreyFrame } from "@/lib/vision/anchor";
 import { prepareVoice, say, unlockVoice } from "@/lib/vision/speech";
@@ -117,9 +117,25 @@ const READY_TO_GO_MS = 1600;
 /** A remote's button can bounce, or send a press twice. */
 const KEY_DEBOUNCE_MS = 800;
 const HEALTH_EVERY_MS = 20_000;
-/** Android's thermal status: moderate is where phones begin to slow down. */
+/**
+ * Android's thermal status: moderate is where phones begin to slow down. A warm phone is not
+ * told about on screen: the setup screens run the model less often (WARM_IDLE_POSE_MS) so it
+ * cools, and the attempt itself runs as usual.
+ */
 const THERMAL_MODERATE = 2;
-const LOW_BATTERY_PCT = 20;
+/** Severe: the phone itself limits the camera from here, which is worth one line to the coach. */
+const THERMAL_SEVERE = 3;
+/** On a warm phone, the setup screens run the model five times a second instead of ten. */
+const WARM_IDLE_POSE_MS = 200;
+/** On a warm phone, the ready screen (which measures nothing yet) runs it at most this often. */
+const WARM_READY_FPS = 12;
+/**
+ * The phone held the test's way this long while the screen has not turned: the rotation lock.
+ * A turning screen takes about half a second.
+ */
+const SCREEN_STUCK_MS = 1500;
+/** Lying flatter than this, gravity says little about which way the phone is turned. */
+const STUCK_MAX_PITCH = 60;
 /**
  * Setup and marking screens measure nothing, so the pose model runs ten times a second there
  * instead of on every frame: the screen stays responsive on budget phones and the phone is not
@@ -147,11 +163,19 @@ const PRECISE_RETRY_MS = 500;
 const PRECISE_LOST_MS = 1500;
 /** Native path: how long the start of an attempt waits for a grey picture of the marks. */
 const GREY_WAIT_MS = 1000;
-/** Native path: a camera that sends no frames for this long hands over to the WebView path. */
+/**
+ * Native path: a camera that sends no frames for this long is opened again (a warm phone can
+ * close it for a moment). One that never sent a frame hands over to the WebView path.
+ */
 const NATIVE_STALL_MS = 4000;
+/** A camera that stops is opened again this many times in a row before the screen gives up on it. */
+const CAMERA_RESTARTS = 3;
+/** Frames flowing this long after a reopen count the camera as well again (the restarts start over). */
+const CAMERA_WELL_MS = 30_000;
 /** The pose-backend switch (Android debug builds with the native plugin). Not translated: a test control. */
 const BACKEND_LABEL: Record<PoseBackend, string> = {
   webview: "WebView",
+  native: "Native auto",
   "native-cpu": "Native CPU",
   "native-gpu": "Native GPU",
 };
@@ -202,7 +226,11 @@ export function CaptureScreen({
   const [health, setHealth] = useState<DeviceHealth | null>(null);
   const [light, setLight] = useState<number | null>(null);
   const [fps, setFps] = useState(0);
+  /** Frames actually analysed a second, as measured (shown under the title). */
+  const [measuredFps, setMeasuredFps] = useState(0);
   const [portrait, setPortrait] = useState(false);
+  /** The phone is held the test's way but the screen has not turned with it (see SCREEN_STUCK_MS). */
+  const [screenStuck, setScreenStuck] = useState(false);
   const [loupe, setLoupe] = useState<{ x: number; y: number } | null>(null);
   /** The wall-mark bar sits at the top; the assessor can move it to the bottom if it covers a mark. */
   const [markbarLow, setMarkbarLow] = useState(false);
@@ -218,6 +246,8 @@ export function CaptureScreen({
    *  video element that once had scaleX applied. */
   const [cameraKey, setCameraKey] = useState(0);
   const [fpsDismissed, setFpsDismissed] = useState(false);
+  /** Bumped to open the camera again on the same path (restartCamera, the error card's Try again). */
+  const [cameraRun, setCameraRun] = useState(0);
   /**
    * Where the live pose model runs (lib/vision/nativePose.ts). Android shells built with the
    * native plugin run it natively, on the CPU unless a debug build's switch says otherwise. When
@@ -249,6 +279,8 @@ export function CaptureScreen({
   /** Last frame the pose model ran on (paced on the setup screens), and what full frames cost. */
   const poseAtRef = useRef(0);
   const workRef = useRef<number[]>([]);
+  /** When each of the last 2 s of frames was analysed (not the camera frames the pacing skipped). */
+  const analysedRef = useRef<number[]>([]);
   /** The live view last handed to React, as JSON: an unchanged view is not rendered again. */
   const viewSigRef = useRef("");
   /** Earliest time (performance.now) for the next precise look, and the last looks' cost. */
@@ -310,6 +342,17 @@ export function CaptureScreen({
   const openFacingRef = useRef<"environment" | "user">("environment");
   /** Moves this screen to the WebView path (kept in a ref for the native effect's callbacks). */
   const leaveNativeRef = useRef<(broken: boolean, reason: string) => void>(() => undefined);
+  /** Opens the stopped camera again on the same path, marks kept (restartCamera). */
+  const restartCameraRef = useRef<() => void>(() => undefined);
+  /** Where a reopened camera goes back to, instead of the setup screen. */
+  const resumeStageRef = useRef<Stage | null>(null);
+  /** Reopens in a row, and when the camera last came back (CAMERA_RESTARTS, CAMERA_WELL_MS). */
+  const restartsRef = useRef(0);
+  const reopenedAtRef = useRef(0);
+  /** The camera now open has sent a frame: a stall after that is a stop, not a camera that never ran. */
+  const framesSeenRef = useRef(false);
+  /** The phone is warm (THERMAL_MODERATE): the setup screens run the model less often. */
+  const warmRef = useRef(false);
   const tiltRef = useRef<Tilt>(NO_TILT);
   const facingRef = useRef<"environment" | "user">("environment");
   const profileRef = useRef<ReturnType<typeof classifyDevice> | null>(null);
@@ -358,6 +401,13 @@ export function CaptureScreen({
   const go = useCallback((next: Stage) => {
     stageStateRef.current = next;
     setStage(next);
+  }, []);
+
+  /** Where an opened camera goes: the setup screen, or back where a reopened one was. */
+  const takeResumeStage = useCallback((): Stage => {
+    const next = resumeStageRef.current ?? "setup";
+    resumeStageRef.current = null;
+    return next;
   }, []);
 
   const setCal = useCallback((next: Calibration) => {
@@ -498,7 +548,7 @@ export function CaptureScreen({
           setFacing(facingNow);
           const shownW = video.videoWidth || opened.width;
           const shownH = video.videoHeight || opened.height;
-          setMeta(`${shownW}×${shownH} · ${Math.round(opened.frameRate || plan.fps)} fps · ${facingNow === "user" ? t("Front") : t("Rear")}`);
+          setMeta(`${shownW}×${shownH} · camera ${Math.round(opened.frameRate || plan.fps)} fps · ${facingNow === "user" ? t("Front") : t("Rear")}`);
           refit();
           draw();
           requestAnimationFrame(() => {
@@ -514,9 +564,10 @@ export function CaptureScreen({
         // The location tag is asked for only now that the camera prompt has been answered: Android shows
         // one permission prompt at a time, and overlapping prompts used to close the app.
         warmGeo();
-        go("setup");
+        go(takeResumeStage());
       } catch (err) {
         if (cancelled) return;
+        resumeStageRef.current = null;
         setError(err instanceof Error ? t(err.message) : t("The camera could not be opened."));
         go("error");
       }
@@ -535,9 +586,9 @@ export function CaptureScreen({
         URL.revokeObjectURL(objectUrl);
       }
     };
-    // Opening runs once per mount, source and pose backend.
+    // Opening runs once per mount, source and pose backend, and again when the camera is reopened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, file, native]);
+  }, [mounted, file, native, cameraRun]);
 
   // ---------- or the native camera (Android shells with the plugin, docs/native-pose.md) ----------
   // The plugin owns the camera: CameraX draws the preview under the transparent WebView and runs
@@ -557,11 +608,16 @@ export function CaptureScreen({
     const offError = cam.onError((message) => {
       if (debugShellRef.current) setNotice(message);
     });
+    // "Native auto": the delegate timed on this phone, said in debug builds.
+    const offDelegate = cam.onDelegate((delegate, why) => {
+      if (debugShellRef.current) setNotice(`Native ${delegate}: ${why}.`);
+    });
     setModelState(pose ? "loading" : "off");
     // The first native frame sets the fit and the size in the header.
     fitSrcRef.current = { w: 0, h: 0 };
     lastTickRef.current = null;
     nativeMetaRef.current = "";
+    framesSeenRef.current = false;
     pendingTapsRef.current = [];
     preciseAskedRef.current = 0;
     preciseNextRef.current = 0;
@@ -579,6 +635,8 @@ export function CaptureScreen({
           // Sprint has no pose model: the frames still bring the motion and the light.
           model: pose ? "lite" : "none",
           delegate: backendDelegate(backend),
+          // Nothing is timed, and the model is not moved, while an attempt is on.
+          busy: () => BUSY.has(stageStateRef.current),
           numPoses: pose?.numPoses ?? 1,
           // Setup screens: ten model runs a second, like IDLE_POSE_MS (the rate effect lifts it).
           maxFps: 1000 / IDLE_POSE_MS,
@@ -603,9 +661,10 @@ export function CaptureScreen({
           return;
         }
         warmGeo();
-        go("setup");
+        go(takeResumeStage());
       } catch (err) {
         if (cancelled) return;
+        resumeStageRef.current = null;
         const code = (err as { code?: unknown } | null)?.code;
         // A GPU delegate that will not load (the debug switch's Native GPU) leaves the CPU one,
         // remembered so later screens don't try the GPU again.
@@ -630,25 +689,40 @@ export function CaptureScreen({
     return () => {
       cancelled = true;
       offError();
+      offDelegate();
       releaseWake?.();
       if (nativeRef.current === cam) nativeRef.current = null;
       void cam.stop();
     };
-    // Opens once per mount and backend; the plan and the clip setting are fixed for this screen.
+    // Opens once per mount and backend, and again when the camera is reopened; the plan and the
+    // clip setting are fixed for this screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, native, backend]);
+  }, [mounted, native, backend, cameraRun]);
 
   // The native model runs ten times a second on the setup screens and on every frame from the
-  // ready screen on, as the WebView path paces itself in onTick.
+  // ready screen on, as the WebView path paces itself in onTick. A warm phone runs it less often
+  // before the attempt, so it cools while nothing is measured.
+  const warm = health?.thermal != null && health.thermal >= THERMAL_MODERATE;
+  warmRef.current = warm;
   useEffect(() => {
     if (!native) return;
     const idle = stage === "setup" || stage === "calibrate";
-    nativeRef.current?.setRate(idle ? 1000 / IDLE_POSE_MS : 0);
-  }, [native, stage]);
+    nativeRef.current?.setRate(idle ? 1000 / (warm ? WARM_IDLE_POSE_MS : IDLE_POSE_MS) : warm && stage === "ready" ? WARM_READY_FPS : 0);
+  }, [native, stage, warm]);
 
-  // A native camera that stops sending frames (a stalled camera, or a model that throws on every
-  // frame) hands the screen over to the WebView path. A page that was itself stalled, or hidden,
-  // is not counted against the camera.
+  // Severe heat: the phone itself starts limiting the camera. Said once, quietly.
+  const severeHeat = health?.thermal != null && health.thermal >= THERMAL_SEVERE;
+  const heatToldRef = useRef(false);
+  useEffect(() => {
+    if (!severeHeat || heatToldRef.current) return;
+    heatToldRef.current = true;
+    setNotice(t("The phone is hot. Keep it out of direct sun between attempts."));
+  }, [severeHeat, t]);
+
+  // A native camera that stops sending frames is opened again with the marks kept: a warm phone
+  // can close its camera for a moment, and that is no reason to leave the native path. One that
+  // never sent a frame (or a model that throws on every frame) hands the screen over to the
+  // WebView path. A page that was itself stalled, or hidden, is not counted against the camera.
   const cameraOn = stage !== "opening" && stage !== "error";
   useEffect(() => {
     if (!native || !cameraOn) return;
@@ -662,7 +736,11 @@ export function CaptureScreen({
         nativeFrameAtRef.current = now;
         return;
       }
-      if (now - nativeFrameAtRef.current > NATIVE_STALL_MS) leaveNativeRef.current(true, "no camera frames");
+      if (framesSeenRef.current && reopenedAtRef.current && now - reopenedAtRef.current > CAMERA_WELL_MS) restartsRef.current = 0;
+      if (now - nativeFrameAtRef.current <= NATIVE_STALL_MS) return;
+      if (stageStateRef.current === "finishing") return;
+      if (framesSeenRef.current && restartsRef.current < CAMERA_RESTARTS) restartCameraRef.current();
+      else leaveNativeRef.current(!framesSeenRef.current, "no camera frames");
     }, 1000);
     return () => window.clearInterval(id);
   }, [native, cameraOn]);
@@ -776,16 +854,27 @@ export function CaptureScreen({
     ensurePrecise();
   }, [plan.precise, ensurePrecise, stage, native]);
 
-  // iOS pauses the preview when capture is interrupted and does not resume it by itself.
+  // iOS pauses the preview when capture is interrupted and does not resume it by itself. A camera
+  // the phone closed (a warm phone can) ends its track: it is opened again, marks kept.
   useEffect(() => {
     if (source !== "camera") return;
     const id = window.setInterval(() => {
       const video = videoRef.current;
       const track = streamRef.current?.getVideoTracks()[0];
       if (video?.paused && track?.readyState === "live" && !track.muted) void video.play().catch(() => undefined);
+      if (track?.readyState === "ended" && !nativeOnRef.current && document.visibilityState === "visible") {
+        const stageNow = stageStateRef.current;
+        if (stageNow === "opening" || stageNow === "error" || stageNow === "finishing") return;
+        if (reopenedAtRef.current && performance.now() - reopenedAtRef.current > CAMERA_WELL_MS) restartsRef.current = 0;
+        if (restartsRef.current < CAMERA_RESTARTS) restartCameraRef.current();
+        else {
+          setError(t("The camera stopped. Let the phone cool for a minute, then try again."));
+          go("error");
+        }
+      }
     }, 500);
     return () => window.clearInterval(id);
-  }, [source]);
+  }, [source, go, t]);
 
   // ---------- phone tilt ----------
   useEffect(() => {
@@ -801,6 +890,34 @@ export function CaptureScreen({
     if (source !== "camera") return;
     return keeperRef.current?.watch();
   }, [source, motionAllowed]);
+
+  // On Android the screen turns with the phone while the camera is open, rotation lock or not.
+  useEffect(() => {
+    if (source !== "camera") return;
+    return holdScreenFollowsPhone();
+  }, [source]);
+
+  // Where the app cannot turn the screen (an iPhone, a browser, an older app build), a phone held
+  // the test's way while the screen stays as it was means the rotation lock is on: say so, rather
+  // than asking for a turn the coach has already made.
+  const screenWrongWay = source === "camera" && (plan.orientation === "landscape" ? portrait : !portrait);
+  useEffect(() => {
+    if (!screenWrongWay) return;
+    let since: number | null = null;
+    const stop = watchTilt((next) => {
+      // Gravity gives the turn from the phone's natural position, which on a few tablets is landscape.
+      const naturalLandscape = screenAngle() % 180 === 0 ? !portraitRef.current : portraitRef.current;
+      const turned = next.orientation === "landscape";
+      const held = turned !== naturalLandscape ? "landscape" : "portrait";
+      const now = performance.now();
+      since = next.available && next.pitch < STUCK_MAX_PITCH && held === plan.orientation ? (since ?? now) : null;
+      setScreenStuck(since != null && now - since >= SCREEN_STUCK_MS);
+    });
+    return () => {
+      stop();
+      setScreenStuck(false);
+    };
+  }, [screenWrongWay, plan.orientation]);
 
   // ---------- voice, remote and the phone's condition ----------
   useEffect(() => {
@@ -1050,13 +1167,15 @@ export function CaptureScreen({
       const timedNow = !!liveRef.current?.timing && (!!trackedRef.current.athlete || trackedRef.current.others.length > 0);
       const work = workRef.current;
       const workMs = work.length ? work.reduce((a, b) => a + b, 0) / work.length : 0;
-      const gap = timedNow ? IDLE_POSE_MS : Math.max(IDLE_POSE_MS, IDLE_PACE * workMs);
+      const idleMs = warmRef.current ? WARM_IDLE_POSE_MS : IDLE_POSE_MS;
+      const gap = timedNow ? idleMs : Math.max(idleMs, IDLE_PACE * workMs);
       if (now - poseAtRef.current < gap) {
         draw();
         return;
       }
     }
     poseAtRef.current = now;
+    analysedRef.current.push(now);
 
     // Pose. While the zoom follows the athlete in a crop, the full frame (the partner, a
     // second athlete) is checked every third frame to keep the cost near one inference.
@@ -1250,6 +1369,9 @@ export function CaptureScreen({
       // On the paced screens, the rate the phone would keep up during the attempt. The native
       // camera skips frames there, so the rate the plan asks the camera for stands in as the cap.
       setFps(idleStage && workMs > 0 ? Math.min(nat ? plan.fps : tickFps, Math.round(1000 / workMs)) : tickFps);
+      const analysed = analysedRef.current;
+      while (analysed.length && now - analysed[0] > 2000) analysed.shift();
+      setMeasuredFps(analysed.length > 1 ? Math.round(((analysed.length - 1) * 1000) / Math.max(1, analysed[analysed.length - 1] - analysed[0])) : 0);
       if (source === "file") setPosition(video.currentTime);
     }
 
@@ -1278,6 +1400,7 @@ export function CaptureScreen({
       if (!cam) return;
       return cam.onFrame((frame) => {
         nativeFrameAtRef.current = performance.now();
+        framesSeenRef.current = true;
         onTickRef.current(frame.tick, frame);
       });
     }
@@ -1408,6 +1531,7 @@ export function CaptureScreen({
     zoomRef.current?.reset();
     inferRef.current = [];
     workRef.current = [];
+    analysedRef.current = [];
     preciseMsRef.current = [];
     keeperRef.current?.clear();
     pendingTapsRef.current = [];
@@ -1441,6 +1565,36 @@ export function CaptureScreen({
     toWebView(debugShellRef.current && reason ? `Native camera: ${reason}. Using the WebView.` : "");
   };
 
+  /**
+   * The camera stopped after it had been sending frames (a warm phone can close it for a moment):
+   * it is opened again on the same path, back on the screen it was on, with the marks kept, since
+   * the phone has not moved (the mark keeper still checks). An attempt under way is cancelled.
+   */
+  restartCameraRef.current = () => {
+    const stageNow = stageStateRef.current;
+    if (stageNow === "opening" || stageNow === "error" || stageNow === "finishing") return;
+    const wasRunning = BUSY.has(stageNow);
+    if (wasRunning) cancelRun();
+    restartsRef.current += 1;
+    reopenedAtRef.current = performance.now();
+    resumeStageRef.current = stageNow === "setup" || stageNow === "calibrate" ? stageNow : "ready";
+    pendingTapsRef.current = [];
+    setError("");
+    setNotice(wasRunning ? t("The camera stopped for a moment and was opened again. Start the attempt again.") : "");
+    go("opening");
+    setCameraRun((n) => n + 1);
+  };
+
+  /** The error card's Try again: the camera is opened again from the setup screen. */
+  function retryCamera() {
+    restartsRef.current = 0;
+    resumeStageRef.current = null;
+    setError("");
+    setNotice("");
+    go("opening");
+    setCameraRun((n) => n + 1);
+  }
+
   // After a flip remounts <video>, attach the pending stream to the fresh element.
   useEffect(() => {
     if (cameraKey === 0 || source !== "camera") return;
@@ -1464,7 +1618,7 @@ export function CaptureScreen({
         if (shownW && shownH) {
           setCal(emptyCalibration(shownW, shownH));
           setMeta(
-            `${shownW}×${shownH} · ${Math.round(plan.fps)} fps · ${facingRef.current === "user" ? t("Front") : t("Rear")}`,
+            `${shownW}×${shownH} · camera ${Math.round(plan.fps)} fps · ${facingRef.current === "user" ? t("Front") : t("Rear")}`,
           );
         }
         refit();
@@ -1935,8 +2089,7 @@ export function CaptureScreen({
   const levelOk = !plan.level || !tilt.available ? null : tilt.pitch <= 2.5 && tilt.roll <= 2.5;
   const lightOk = light == null ? null : light > 45 && light < 230;
   const speedOk = !plan.pose || modelState !== "ready" || fps === 0 ? null : fps >= 12;
-  const chips: Array<Check & { params?: Record<string, string | number> }> = [
-    ...(view?.checks ?? []),
+  const deviceChips: Array<Check & { params?: Record<string, string | number> }> = [
     ...(plan.level && source === "camera"
       ? [
           tilt.available
@@ -1946,16 +2099,10 @@ export function CaptureScreen({
       : []),
     ...(steady != null && source === "camera" ? [{ id: "steady", label: steady ? "Phone steady" : "Phone moving", ok: steady }] : []),
     { id: "light", label: light != null && light <= 45 ? "Too dark" : light != null && light >= 230 ? "Too bright" : "Light", ok: lightOk },
-    ...(plan.pose ? [{ id: "speed", label: fps ? "{fps} fps" : "Speed", params: { fps }, ok: speedOk }] : []),
-    // These two appear only when there is something to do about them.
-    ...(health?.thermal != null && health.thermal >= THERMAL_MODERATE ? [{ id: "heat", label: "Phone hot: rest it in the shade", ok: false }] : []),
-    ...(health?.battery != null && health.battery <= LOW_BATTERY_PCT && !health.charging
-      ? [{ id: "battery", label: "Battery {n}%", params: { n: health.battery }, ok: false }]
-      : []),
+    // The frame rate is for debug builds: a coach cannot do anything about it.
+    ...(plan.pose && debugShell ? [{ id: "speed", label: fps ? "{fps} fps" : "Speed", params: { fps }, ok: speedOk }] : []),
   ];
-  const wrongWay =
-    source === "camera" &&
-    ((plan.orientation === "landscape" && portrait) || (plan.orientation === "portrait" && !portrait));
+  const wrongWay = screenWrongWay;
   const running = stage === "running" || stage === "countdown" || stage === "announce";
   const analyzerReady = analyzerVersion >= 0 && !!analyzerRef.current;
   const canStart = stage === "ready" && (!plan.pose || modelState === "ready") && analyzerReady && !wrongWay;
@@ -1967,8 +2114,14 @@ export function CaptureScreen({
   const canSwitchBackend = nativeOk && debugShell && !switching && stage !== "opening" && !BUSY.has(stage);
   const nativeDelegate = nativeRef.current?.delegate ?? backendDelegate(backend);
   const promptStep = stage === "calibrate" ? currentStep : null;
-  const showReadout = !!view && (stage === "ready" || stage === "running" || stage === "finishing");
-  const lowFps = speedOk === false && (stage === "ready" || stage === "running");
+  // Before the attempt the reading shows only when it says something (a live reach or height),
+  // not a clock or count still at zero.
+  const hasReading = !!view && !/^[\s0.:—-]*$/.test(view.primary);
+  const showReadout = !!view && (stage === "running" || stage === "finishing" || (stage === "ready" && hasReading));
+  const lowFps = debugShell && speedOk === false && (stage === "ready" || stage === "running");
+  // Frames analysed a second as measured, under the title in every build. On the setup screens the
+  // model is paced (IDLE_POSE_MS, IDLE_PACE), so it reads lower there than in an attempt.
+  const fpsLine = measuredFps > 0 && stage !== "opening" && stage !== "error" ? t("{fps} fps", { fps: measuredFps }) : "";
   const guide = walkthroughView({
     stage,
     wrongWay,
@@ -1980,6 +2133,14 @@ export function CaptureScreen({
     orientation: plan.orientation,
   });
 
+  // The marks' readings, so a wrong one is seen before the attempt (a wall mark typed as the
+  // other's value reads every height wrong).
+  const markSteps = steps.filter((s) => s.kind === "mark");
+  const scaleLine =
+    calibrated && markSteps.length && stage === "ready"
+      ? markSteps.map((s) => `${t(s.tag)} ${formatReading(calibration.marks[s.id]?.value ?? 0, s.unit)}`).join(" · ")
+      : "";
+
   let underLabel = "";
   if (modelState === "loading") underLabel = t("Loading pose model…");
   else if (modelState === "failed") underLabel = t("Pose model failed");
@@ -1989,6 +2150,18 @@ export function CaptureScreen({
   // The one thing to fix, from the analyzer, while the athlete gets ready and during the attempt.
   const coachLine =
     view?.coach && !guide.showOrientBlock && (stage === "ready" || stage === "countdown" || stage === "running") ? view.coach : null;
+
+  // Only what needs fixing, and only before the attempt: two at most, the analyzer's own first.
+  // Checks that pass are not listed (the coach line says when all is set), nothing sits over the
+  // picture during the attempt, and the analyzer's checks give way to a coach line that already
+  // names its top problem (the phone's level too, when that is what it says).
+  const coachTalks = !!coachLine && coachLine.tone !== "good";
+  const chips: Array<Check & { params?: Record<string, string | number> }> = running
+    ? []
+    : [...(coachTalks ? [] : (view?.checks ?? [])), ...deviceChips.filter((chip) => !(chip.id === "level" && coachLine?.id === "notLevel"))]
+        .filter((chip) => chip.ok === false)
+        .slice(0, 2);
+  const showChips = guide.showChips && chips.length > 0;
 
   const readout =
     showReadout && view && !guide.showOrientBlock ? (
@@ -2038,8 +2211,10 @@ export function CaptureScreen({
               />
               <span>{promptStep.unit ?? "cm"}</span>
             </label>
-          ) : (
+          ) : stepIndex === 0 && !lineStart ? (
             <span className="capture-markbar-hint">{t("Touch, slide to aim, lift to place")}</span>
+          ) : (
+            <span className="capture-spacer" />
           )}
           <button
             className="cam-chip"
@@ -2106,23 +2281,38 @@ export function CaptureScreen({
           </svg>
         </button>
         <div className="capture-title">
-          <p>{title}</p>
-          {progress ? (
-            <strong className="capture-progress-line">
-              {t("Attempt {n} of {total}", { n: progress.attempt, total: progress.of })}
-              {progress.best ? ` · ${t("Best {value}", { value: progress.best })}` : ""}
-            </strong>
+          <p>
+            {title}
+            {progress && (progress.of > 1 || progress.best) ? (
+              <strong className="capture-progress-line">
+                {progress.of > 1 ? t("Attempt {n} of {total}", { n: progress.attempt, total: progress.of }) : ""}
+                {progress.best ? `${progress.of > 1 ? " · " : ""}${t("Best {value}", { value: progress.best })}` : ""}
+              </strong>
+            ) : null}
+          </p>
+          {/* Frame size and model timings are for debug builds; every build shows the frame rate. */}
+          {debugShell ? (
+            <span>
+              {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
+              {native
+                ? ` · Native${plan.pose ? " Lite" : ""} ${nativeDelegate}${avgInfer ? ` ${avgInfer} ms` : ""}`
+                : engine
+                  ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}`
+                  : ""}
+              {fpsLine ? ` · ${fpsLine}` : ""}
+              {/* The plugin runs precise looks on the CPU whatever the live model runs on. */}
+              {avgPrecise && native ? ` · Full CPU ${avgPrecise} ms` : ""}
+              {avgPrecise && !native && preciseRef.current ? ` · Full ${preciseRef.current.delegate} ${avgPrecise} ms` : ""}
+            </span>
+          ) : source === "file" ? (
+            <span>
+              {t("Recorded video")}
+              {fpsLine ? ` · ${fpsLine}` : ""}
+            </span>
+          ) : fpsLine ? (
+            <span className="capture-fps">{fpsLine}</span>
           ) : null}
-          <span>
-            {source === "file" ? `${t("Recorded video")} · ${meta}` : meta}
-            {native
-              ? ` · Native${plan.pose ? " Lite" : ""} ${nativeDelegate}${avgInfer ? ` ${avgInfer} ms` : ""}`
-              : engine
-                ? ` · ${engine.model === "lite" ? "Lite" : "Full"} ${engine.delegate}${avgInfer ? ` ${avgInfer} ms` : ""}`
-                : ""}
-            {avgPrecise && native ? ` · Full ${nativeDelegate} ${avgPrecise} ms` : ""}
-            {avgPrecise && !native && preciseRef.current ? ` · Full ${preciseRef.current.delegate} ${avgPrecise} ms` : ""}
-          </span>
+          {scaleLine ? <span className="capture-scale">{scaleLine}</span> : null}
         </div>
         {nativeOk && debugShell ? (
           <button
@@ -2130,7 +2320,7 @@ export function CaptureScreen({
             type="button"
             disabled={!canSwitchBackend}
             onClick={switchBackend}
-            title="Where the pose model runs: native CPU, native GPU, WebView"
+            title="Where the pose model runs: native on the delegate timed for this phone, native CPU, native GPU, WebView"
           >
             {BACKEND_LABEL[backend]}
           </button>
@@ -2166,7 +2356,7 @@ export function CaptureScreen({
         {recording ? <span className="rec-dot">{t("REC")}</span> : null}
       </header>
 
-      {guide.showChips || coachLine || readout || (markbar && !markbarLow) ? (
+      {showChips || coachLine || readout || (markbar && !markbarLow) ? (
         <div className={`capture-hud${loupe ? " is-aiming" : ""}`}>
           {markbar && !markbarLow ? markbar : null}
           {coachLine ? (
@@ -2177,9 +2367,9 @@ export function CaptureScreen({
               <p>{t(coachLine.text, coachLine.params)}</p>
             </div>
           ) : null}
-          {guide.showChips || readout ? (
+          {showChips || readout ? (
             <div className="capture-hud-row">
-              {guide.showChips ? (
+              {showChips ? (
                 <ul className="capture-chips" aria-label={t("Readiness")}>
                   {chips.map((chip) => (
                     <li key={chip.id} className={chip.ok == null ? "" : chip.ok ? "is-ok" : "is-bad"}>
@@ -2253,9 +2443,20 @@ export function CaptureScreen({
           <p className="capture-card-title">{source === "file" ? t("Video unavailable") : t("Camera unavailable")}</p>
           <p className="capture-hint">{error}</p>
           <div className="capture-actions">
-            <button className="cam-primary" type="button" onClick={onClose}>
-              {t("Close")}
-            </button>
+            {source === "camera" ? (
+              <>
+                <button className="cam-text" type="button" onClick={onClose}>
+                  {t("Close")}
+                </button>
+                <button className="cam-primary" type="button" onClick={retryCamera}>
+                  {t("Try again")}
+                </button>
+              </>
+            ) : (
+              <button className="cam-primary" type="button" onClick={onClose}>
+                {t("Close")}
+              </button>
+            )}
           </div>
         </div>
       ) : null}
@@ -2263,9 +2464,11 @@ export function CaptureScreen({
       {guide.showOrientBlock ? (
         <div className="capture-card capture-card-mini capture-orient" role="alertdialog" aria-labelledby="capture-orient-title">
           <p className="capture-card-title" id="capture-orient-title">
-            {plan.orientation === "portrait"
-              ? t("Hold the phone upright for this test.")
-              : t("Turn the phone sideways for this test.")}
+            {screenStuck
+              ? t("The screen did not turn. Turn off the phone's rotation lock.")
+              : plan.orientation === "portrait"
+                ? t("Hold the phone upright for this test.")
+                : t("Turn the phone sideways for this test.")}
           </p>
           <div className="capture-actions">
             <button className="cam-text" type="button" onClick={onClose}>
@@ -2358,9 +2561,11 @@ export function CaptureScreen({
             </button>
             <span className="capture-under">
               {wrongWay
-                ? plan.orientation === "portrait"
-                  ? t("Hold the phone upright for this test.")
-                  : t("Turn the phone sideways for this test.")
+                ? screenStuck
+                  ? t("The screen did not turn. Turn off the phone's rotation lock.")
+                  : plan.orientation === "portrait"
+                    ? t("Hold the phone upright for this test.")
+                    : t("Turn the phone sideways for this test.")
                 : underLabel}
             </span>
           </>
@@ -2384,14 +2589,6 @@ export function CaptureScreen({
         ) : null}
       </footer>
 
-      {calibrated && steps.length && stage === "ready" ? (
-        <p className="capture-scale">
-          {steps
-            .filter((s) => s.kind === "mark")
-            .map((s) => `${t(s.tag)} ${formatReading(calibration.marks[s.id]?.value ?? 0, s.unit)}`)
-            .join(" · ")}
-        </p>
-      ) : null}
     </div>,
     document.body,
   );

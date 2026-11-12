@@ -437,11 +437,14 @@ for (const stature of [152.3, 118]) {
   assert(coach?.id === "ready" && coach.tone === "good", `height: good stance before start should say ready, got ${coach?.id} (${analyzer.problem()})`);
 }
 
-// 12c–12f. Height stance mistakes: each is named on screen, and none gives a number.
+// 12c–12g. Height stance mistakes: each is named on screen, and none gives a number.
 for (const [label, options, id, why] of [
-  // The simulated frame ends 5 cm below the floor line: -4.5 cm puts the heel landmarks ~11 cm out from the wall.
-  ["heels away from the wall", { heelCm: -4.5 }, "offWall", /away from the wall/],
-  ["heels raised", { heelCm: 9 }, "heelsUp", /off the floor/],
+  // -18 cm on the wall scale puts the heel landmarks ~30 cm out from the wall: a step away.
+  ["heels away from the wall", { heelCm: -18, belowFloorCm: 30 }, "offWall", /away from the wall/],
+  // Up on the toes once the reading has started.
+  ["heels raised", { raiseAt: 1800, raiseCm: 7 }, "heelsUp", /off the floor/],
+  // The lower mark tapped at the floor but left at its 100 cm value: heels read 100 cm up.
+  ["marks typed wrong", { lowMarkAtCm: 0 }, "marksOff", /marks did not match the floor/],
   ["leaning", { leanPx: 40 }, "lean", /leaning/],
   ["moving", { noisePx: 9 }, "moving", /kept moving/],
 ] as const) {
@@ -451,6 +454,18 @@ for (const [label, options, id, why] of [
   const coach = analyzer.view(sim.steps[sim.steps.length - 1].t).coach;
   assert(coach?.id === id && coach.tone === "bad", `height, ${label}: coach should say ${id}, got ${coach?.id}`);
   assert(outcome.validity === "recapture" && why.test(outcome.invalidReason ?? ""), `height, ${label}: expected a retake naming the problem, got ${outcome.validity}: ${outcome.invalidReason}`);
+}
+
+// 12h. Flat heels whose landmark sits high (seen from the front it is a guess), or a few
+// centimetres off the wall: neither is called a problem, and the height is read.
+for (const [label, options] of [
+  ["heel landmark 8 cm up", { heelCm: 8 }],
+  ["heels 12 cm off the wall", { heelCm: -4.5 }],
+] as const) {
+  const sim = simHeight({ statureCm: 150, ...options });
+  const outcome = simulate(createHeight({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "valid", `height, ${label}: ${outcome.validity}: ${outcome.invalidReason}`);
+  near(outcome, sim.expected, 0.6, `height, ${label}`);
 }
 
 // 13–16. Sit and reach: mask fingertip, landmark fingertip, bent knees, a creep with no hold,
@@ -596,6 +611,25 @@ for (const [label, o, preciseCostMs] of [
   assert(outcome.details.contactBy === "hand", "nearest contact is the hand");
 }
 
+// 24b–24d. Broad jumps the floor line alone missed: the athlete walked in nearer the camera
+// before standing at the line, the feet were lost in the air on a slow phone, and a low jump.
+for (const [label, options, tolerance] of [
+  ["walked in first", { landCm: 175, walkInCm: 15, mask: true }, 3],
+  ["7 fps, feet blurred in the air", { landCm: 170, fps: 7, blurInAir: true }, 5],
+  ["low feet in the air at 10 fps", { landCm: 160, fps: 10, liftCm: 4 }, 5],
+] as const) {
+  const sim = simBroadJump(options);
+  const outcome = simulate(createBroadJump({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "valid", `broad jump, ${label}: ${outcome.validity} ${outcome.invalidReason}`);
+  near(outcome, sim.expected, tolerance, `broad jump, ${label}`);
+}
+// Standing still at the line is no jump.
+{
+  const sim = simBroadJump({ landCm: -25 });
+  const outcome = simulate(createBroadJump({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "recapture", `no jump should ask for a retake, got ${outcome.validity} ${outcome.value}`);
+}
+
 // 25–27. Medicine ball: 30 fps, 60 fps, and no ball in view.
 for (const fps of [30, 60]) {
   const sim = simMedicineBall({ vx: 450, vy: -600, fps });
@@ -664,6 +698,25 @@ for (const fps of [30, 60]) {
   const outcome = simulate(createShuttle({ calibration: sim.calibration }), sim);
   assert(outcome.validity === "valid", `shuttle at 20 fps: ${outcome.invalidReason}`);
   near(outcome, sim.expected, 0.07, "shuttle 20 fps");
+}
+// Each of these lost the run, or a touch, before: a hand a little short of the line, a slow
+// phone, the runner out of view at a turn, and out of view for 1.5 s in the middle of a leg.
+for (const [label, options, tolerance] of [
+  ["wrist 40 cm short of the line", { touchShortCm: 40 }, 0.04],
+  ["7 fps", { fps: 7, noisePx: 3, seed: 4 }, 0.16],
+  ["1.5 s out of view mid-leg", { hideMidMs: 1500 }, 0.04],
+] as const) {
+  const sim = simShuttle(options);
+  const outcome = simulate(createShuttle({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "valid", `shuttle, ${label}: ${outcome.validity} ${outcome.invalidReason} ${JSON.stringify(outcome.events)}`);
+  near(outcome, sim.expected, tolerance, `shuttle, ${label}`);
+}
+{
+  const sim = simShuttle({ hideTurns: [2] });
+  const outcome = simulate(createShuttle({ calibration: sim.calibration }), sim);
+  assert(outcome.validity === "valid", `shuttle, turn 2 out of view: ${outcome.validity} ${outcome.invalidReason}`);
+  near(outcome, sim.expected, 0.04, "shuttle, turn 2 out of view");
+  assert(/Turn 2 was out of view/.test(outcome.feedback), `the unseen touch is named: ${outcome.feedback}`);
 }
 
 console.log("analyzer checks passed");

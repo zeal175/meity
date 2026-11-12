@@ -26,7 +26,8 @@ import {
   readPalette,
   type AppearanceId,
 } from "@/lib/theme";
-import { BootLogo, IconAthletes, IconBack, IconMoon, IconQueue, IconShield, IconSun, Logo } from "./Icons";
+import { signOut } from "@/lib/actions";
+import { BootLogo, IconAthletes, IconBack, IconLogout, IconMoon, IconQueue, IconShield, IconSun, Logo } from "./Icons";
 import { useToast } from "./Toast";
 
 export function Phone({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) {
@@ -76,6 +77,7 @@ function backTarget(
   if (base === "/athletes" || base === "/queue" || base === "/privacy") return null;
   if (base === "/about") return "/privacy";
   if (base === "/athletes/new") return "/athletes";
+  if (base === "/consent") return "/athletes";
   if (base === "/athletes/detail") return "/athletes";
   if (base === "/athletes/edit") {
     const athleteId = search.get("id");
@@ -417,6 +419,29 @@ function Shell({
         </div>
       </main>
     </Phone>
+  );
+}
+
+/**
+ * Top row of the home screens: Log out on the left, who is signed in (Coach or Athlete) and the
+ * light/dark switch on the right.
+ */
+export function HubTop() {
+  const { db, commit } = useStore();
+  const t = useT();
+  if (!db?.session) return null;
+  const coach = isCoach(db.session);
+  return (
+    <div className="hub-top">
+      <button className="hub-logout" type="button" onClick={() => commit(signOut)}>
+        <IconLogout />
+        {t("Log out")}
+      </button>
+      <div className="hub-top-end">
+        <span className={coach ? "role-chip is-coach" : "role-chip"}>{coach ? t("Coach") : t("Athlete")}</span>
+        <ThemeSwitch />
+      </div>
+    </div>
   );
 }
 

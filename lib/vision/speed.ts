@@ -7,7 +7,9 @@ import type { Delegate } from "./runtime";
  * both delegates on live frames once per phone, keeps the faster, and remembers it until the
  * WebView is updated (its version is in the user agent).
  *
- * Both delegates give the same landmarks, so the choice changes speed, not accuracy.
+ * Both delegates give the same landmarks, so the choice changes speed, not accuracy. The native
+ * Android path times its own CPU and GPU the same way, and checks the GPU's landmarks against the
+ * CPU's on the phone before using it (lib/vision/nativeDelegate.ts).
  */
 export const PROBE = {
   /** Detections ignored after a switch: the first ones compile shaders and start tracking. */
@@ -18,7 +20,7 @@ export const PROBE = {
   maxFrames: 150,
   /** A first delegate this fast is kept without trying the other: 25 ms leaves room for 30 fps. */
   fastMs: 25,
-  /** The CPU has to be this much faster to replace the GPU (MediaPipe's default); closer is a tie. */
+  /** The other delegate has to be this much faster to replace the preferred one; closer is a tie. */
   tie: 0.15,
 } as const;
 
@@ -54,6 +56,9 @@ export function median(values: number[]): number {
  * that found somebody count, so both delegates are timed on the same work: with nobody in view
  * the model runs its person detector on every frame, with somebody tracked the landmark model
  * instead, and in the two-person tests with one person in view, both.
+ *
+ * `prefer` wins a tie: the GPU in the WebView (MediaPipe's default), the CPU on the native path,
+ * where the GPU costs memory.
  */
 export class DelegateProbe {
   private current: Delegate;
@@ -63,7 +68,10 @@ export class DelegateProbe {
   private retriedFirst = false;
   private answer: Extract<ProbeStep, { kind: "done" }> | null = null;
 
-  constructor(private readonly first: Delegate) {
+  constructor(
+    private readonly first: Delegate,
+    private readonly prefer: Delegate = "GPU",
+  ) {
     this.current = first;
     this.other = otherDelegate(first);
   }
@@ -121,9 +129,10 @@ export class DelegateProbe {
       return { kind: "switch", to: first };
     }
     if (this.done(first) && this.done(other)) {
-      const gpu = median(this.tally.GPU.times);
-      const cpu = median(this.tally.CPU.times);
-      return this.finish(cpu < gpu * (1 - PROBE.tie) ? "CPU" : "GPU", true);
+      const preferred = median(this.tally[this.prefer].times);
+      const challenger = otherDelegate(this.prefer);
+      const beats = median(this.tally[challenger].times) < preferred * (1 - PROBE.tie);
+      return this.finish(beats ? challenger : this.prefer, true);
     }
     // Only one delegate ever saw somebody: use it, and time both again next session.
     if (this.done(other)) return this.finish(other, false);

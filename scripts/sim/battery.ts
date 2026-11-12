@@ -71,13 +71,20 @@ export function simHeight(o: {
   fps?: number;
   noisePx?: number;
   seed?: number;
-  /** Where the heel landmarks land on the wall scale (cm): 1 against the wall, below 0 standing out from it, above ~7 heels raised. */
+  /** Where the heel landmarks land on the wall scale (cm): 1 against the wall, below 0 standing out from it. */
   heelCm?: number;
+  /** From this time (ms) on, the heels are this much higher (cm): rising onto the toes. */
+  raiseAt?: number;
+  raiseCm?: number;
   /** Shoulders moved sideways (px): leaning. */
   leanPx?: number;
+  /** How far the frame reaches below the floor (cm); 5 by default. */
+  belowFloorCm?: number;
+  /** Where the lower wall mark really is (cm); it is always typed as 100. 0: tapped at the floor. */
+  lowMarkAtCm?: number;
 }): Sim {
   const W = 720;
-  const H = 1280;
+  const H = 1260 + Math.round((o.belowFloorCm ?? 5) * 4);
   const ppc = 4;
   const yAt = (cm: number) => 1260 - cm * ppc;
   const r = rng(o.seed ?? 3);
@@ -92,18 +99,20 @@ export function simHeight(o: {
   const wallCm = lensCm + ((S - lensCm) * D) / (D - 0.1);
   const headC = { x: cx, y: yAt(wallCm) + headRy };
   const earY = headC.y + 2;
-  const side = (sign: number): Joints => ({
+  const side = (sign: number, heel: number): Joints => ({
     head: { x: cx + sign * 30, y: earY },
     shoulder: { x: cx + sign * 70 + (o.leanPx ?? 0), y: yAt(S * 0.82) },
     elbow: { x: cx + sign * 80, y: yAt(S * 0.67) },
     wrist: { x: cx + sign * 82, y: yAt(S * 0.5) },
     hip: { x: cx + sign * 40, y: yAt(S * 0.53) },
     knee: { x: cx + sign * 40, y: yAt(S * 0.28) },
-    ankle: { x: cx + sign * 40, y: yAt((o.heelCm ?? 1) + 3) },
-    heel: { x: cx + sign * 40, y: yAt(o.heelCm ?? 1) },
+    ankle: { x: cx + sign * 40, y: yAt(heel + 3) },
+    heel: { x: cx + sign * 40, y: yAt(heel) },
     toe: { x: cx + sign * 45, y: yAt(0) },
   });
-  const joints: Joints = { ...side(-1), far: side(1) };
+  const heelAt = o.heelCm ?? 1;
+  const joints: Joints = { ...side(-1, heelAt), far: side(1, heelAt) };
+  const raised: Joints = { ...side(-1, heelAt + (o.raiseCm ?? 0)), far: side(1, heelAt + (o.raiseCm ?? 0)) };
   const inHead = (x: number, y: number) => ((x - headC.x) / headRx) ** 2 + ((y - headC.y) / headRy) ** 2 <= 1;
   const inBody = (x: number, y: number) => y >= headC.y + headRy * 0.8 && Math.abs(x - cx) < 90 && y <= yAt(0);
   const mask = rasterMask(W, H, (x, y) => inHead(x, y) || inBody(x, y));
@@ -112,7 +121,7 @@ export function simHeight(o: {
   const precisePose = makePose(joints, { near: "left", farVis: 0.9, noisePx: 0 });
   const steps: Step[] = times(o.fps ?? 30, 7000).map((t) => ({
     t,
-    poses: [makePose(joints, { near: "left", farVis: 0.9, noisePx: o.noisePx ?? 1.5, r })],
+    poses: [makePose(o.raiseAt != null && t >= o.raiseAt ? raised : joints, { near: "left", farVis: 0.9, noisePx: o.noisePx ?? 1.5, r })],
     precise: () => ({ pose: precisePose, mask, grey: { x: 0, y: 0, width: W, height: H, data: grey } }),
     level: { pitch: 0.4, roll: 0.6 },
   }));
@@ -122,7 +131,7 @@ export function simHeight(o: {
     width: W,
     height: H,
     calibration: {
-      marks: { low: { x: 300, y: yAt(100), value: 100 }, high: { x: 300, y: yAt(200), value: 200 } },
+      marks: { low: { x: 300, y: yAt(o.lowMarkAtCm ?? 100), value: 100 }, high: { x: 300, y: yAt(200), value: 200 } },
       lines: {},
       width: W,
       height: H,
@@ -341,6 +350,12 @@ export function simBroadJump(o: {
   seed?: number;
   handDownCm?: number | null;
   mask?: boolean;
+  /** Before the start the athlete walks in this much nearer the camera (cm lower in the picture). */
+  walkInCm?: number;
+  /** The feet are lost in the air (motion blur on a slow phone). */
+  blurInAir?: boolean;
+  /** Peak lift of the feet (cm); 30 by default. */
+  liftCm?: number;
 }): Sim {
   const W = 1280;
   const H = 720;
@@ -363,7 +378,7 @@ export function simBroadJump(o: {
     else if (t >= tTake && t < tLand) {
       const k = (t - tTake) / T;
       heel = heel0 + (o.landCm - heel0) * k;
-      lift = 4 * 30 * k * (1 - k);
+      lift = 4 * (o.liftCm ?? 30) * k * (1 - k);
       off = -20 + 20 * smooth(k * 2);
       lean = 20 * k;
     } else if (t >= tLand) {
@@ -374,6 +389,23 @@ export function simBroadJump(o: {
     return { heel, lift, off, lean };
   };
   const joints = (t: number): Joints => {
+    const j = standJoints(t);
+    const drop = o.walkInCm && t < 900 ? o.walkInCm * ppc : 0;
+    if (!drop) return j;
+    const move = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + drop });
+    return {
+      head: move(j.head),
+      shoulder: move(j.shoulder),
+      elbow: move(j.elbow),
+      wrist: move(j.wrist),
+      hip: move(j.hip),
+      knee: move(j.knee),
+      ankle: move(j.ankle),
+      heel: move(j.heel!),
+      toe: move(j.toe!),
+    };
+  };
+  const standJoints = (t: number): Joints => {
     const st = state(t);
     const hx = st.heel;
     const hand = o.handDownCm != null && t > tLand + 250 ? Math.min(1, (t - tLand - 250) / 200) : 0;
@@ -394,9 +426,11 @@ export function simBroadJump(o: {
   };
   const steps: Step[] = times(o.fps ?? 60, 5000).map((t) => {
     const j = joints(t);
+    const pose = withNoise(j, "left", r, o.noisePx ?? 1.5, 0.5);
+    if (o.blurInAir && t > tTake && t < tLand) for (let i = 27; i <= 32; i++) pose.kp[i] = { ...pose.kp[i], v: 0.1 };
     return {
       t,
-      poses: [withNoise(j, "left", r, o.noisePx ?? 1.5, 0.5)],
+      poses: [pose],
       precise: o.mask
         ? () => {
             const pose = makePose(j, { near: "left", noisePx: 0, farVis: 0.5 });
@@ -621,7 +655,19 @@ export function simSprint(o: {
 
 // ---------------------------------------------------------------- 4 × 10 m shuttle
 
-export function simShuttle(o: { fps?: number; noisePx?: number; seed?: number; missTouch?: number | null; legMs?: number }): Sim {
+export function simShuttle(o: {
+  fps?: number;
+  noisePx?: number;
+  seed?: number;
+  missTouch?: number | null;
+  legMs?: number;
+  /** The touching wrist lands this far (cm) short of the line instead of over it. */
+  touchShortCm?: number;
+  /** The runner is out of view for 0.5 s either side of these turns (1-based). */
+  hideTurns?: number[];
+  /** The runner is out of view for this long (ms) in the middle of the second leg. */
+  hideMidMs?: number;
+}): Sim {
   const W = 1280;
   const H = 720;
   const fps = o.fps ?? 30;
@@ -671,7 +717,8 @@ export function simShuttle(o: { fps?: number; noisePx?: number; seed?: number; m
     for (let i = 0; i < 3; i++) {
       const tt = turnT(i);
       if (t >= tt - 250 && t <= tt + 200 && o.missTouch !== i + 1) {
-        const lineX = i % 2 === 0 ? xb + 15 : xa - 15;
+        const over = o.touchShortCm != null ? -o.touchShortCm * ((xb - xa) / 1000) : 15;
+        const lineX = i % 2 === 0 ? xb + over : xa - over;
         wrist = { x: lineX, y: feetY - 15 };
       }
     }
@@ -686,7 +733,11 @@ export function simShuttle(o: { fps?: number; noisePx?: number; seed?: number; m
       heel: { x: x - facing * 5, y: feetY },
       toe: { x: x + facing * 15, y: feetY - 3 },
     };
-    return { t, poses: [withNoise(j, facing === 1 ? "left" : "right", r, o.noisePx ?? 1.5)] };
+    const pose = withNoise(j, facing === 1 ? "left" : "right", r, o.noisePx ?? 1.5);
+    const hidden =
+      (o.hideTurns ?? []).some((n) => Math.abs(t - turnT(n - 1)) <= 500) ||
+      (o.hideMidMs != null && Math.abs(t - (go + L * 1.5)) <= o.hideMidMs / 2);
+    return { t, poses: hidden ? [] : [pose] };
   });
   return {
     steps,

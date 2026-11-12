@@ -6,6 +6,7 @@ import type { FrameTick } from "./frames";
 import { poseCentre } from "./filters";
 import { clamp } from "./geometry";
 import type { MotionBlob, MotionSample } from "./motion";
+import { NativeDelegateChooser, type DelegateSwitch } from "./nativeDelegate";
 import type { GreyPatch, Keypoint, Pose, Rect, SegMask } from "./types";
 import type { ZoomAsk, ZoomLook } from "./zoom";
 import type { PreciseFrame } from "../tests/types";
@@ -19,8 +20,12 @@ import type { PreciseFrame } from "../tests/types";
  * (precise looks, grey pictures for the marks, evidence frames).
  */
 
-/** Where the live pose model runs: MediaPipe WASM in the WebView, or the native plugin. */
-export type PoseBackend = "webview" | "native-cpu" | "native-gpu";
+/**
+ * Where the live pose model runs: MediaPipe WASM in the WebView, or the native plugin on the
+ * delegate timed fastest on this phone ("native", lib/vision/nativeDelegate.ts) or on a fixed one
+ * (the debug builds' engine switch).
+ */
+export type PoseBackend = "webview" | "native" | "native-cpu" | "native-gpu";
 export type NativeDelegate = "CPU" | "GPU";
 
 const BACKEND_KEY = "athletevision.poseBackend.v1";
@@ -54,7 +59,10 @@ export interface NativeStartOptions {
   facing?: "environment" | "user";
   /** "none": no pose model at all (sprint reads motion only). */
   model?: "lite" | "full" | "none";
-  delegate?: NativeDelegate;
+  /** "auto": the delegate timed fastest on this phone, timed between attempts if not yet. */
+  delegate?: NativeDelegate | "auto";
+  /** With "auto": true while an attempt is on, when nothing is timed and the model is not moved. */
+  busy?: () => boolean;
   numPoses?: number;
   minDetection?: number;
   minPresence?: number;
@@ -151,10 +159,29 @@ interface SnapshotResult {
   y?: number;
 }
 
+/** NativePose.isAvailable: the shell, and the system build and app version the timed delegate is kept for. */
+export interface NativeShellInfo {
+  available: boolean;
+  abi: string;
+  cores: number;
+  debug?: boolean;
+  build?: string;
+  version?: string;
+}
+
+/** What the plugin's start takes: the options without the JS-only ones, a delegate picked. */
+type PluginStartOptions = Omit<NativeStartOptions, "delegate" | "busy"> & {
+  delegate: NativeDelegate;
+  /** Keep frames with somebody in view for a GPU check (setDelegate). */
+  checkFrames?: boolean;
+};
+
 interface NativePosePlugin {
-  isAvailable(): Promise<{ available: boolean; abi: string; cores: number; debug?: boolean }>;
-  start(options: NativeStartOptions): Promise<{ session: number; model: string; delegate: NativeDelegate; cores: number; clip: boolean }>;
+  isAvailable(): Promise<NativeShellInfo>;
+  start(options: PluginStartOptions): Promise<{ session: number; model: string; delegate: NativeDelegate; cores: number; clip: boolean }>;
   stop(): Promise<void>;
+  /** Moves the live model to the other delegate without touching the camera (lib/vision/nativeDelegate.ts). */
+  setDelegate(options: { delegate: NativeDelegate; checkFrames: boolean }): Promise<DelegateSwitch>;
   setRate(options: { fps: number }): Promise<void>;
   layout(options: NativeRect): Promise<void>;
   setZoom(options: { mode: "follow" | "search" | "none"; x?: number; y?: number; s?: number }): Promise<void>;
@@ -204,19 +231,30 @@ export function markNativeBroken(): void {
   nativeBroken = true;
 }
 
-let debugShell: Promise<boolean> | null = null;
+let shellInfo: Promise<NativeShellInfo | null> | null = null;
+
+/** The plugin's isAvailable, asked once; null without the plugin. */
+export function nativeShellInfo(): Promise<NativeShellInfo | null> {
+  if (!shellInfo) {
+    shellInfo = nativePoseBuilt()
+      ? NativePose.isAvailable().then(
+          (result) => result,
+          () => null,
+        )
+      : Promise.resolve(null);
+  }
+  return shellInfo;
+}
 
 /** True in a debug build of the Android shell, where the capture screen shows the engine switch. */
 export function nativeDebugShell(): Promise<boolean> {
-  if (!debugShell) {
-    debugShell = nativePoseBuilt()
-      ? NativePose.isAvailable().then(
-          (result) => !!result.debug,
-          () => false,
-        )
-      : Promise.resolve(false);
-  }
-  return debugShell;
+  return nativeShellInfo().then((info) => !!info?.debug);
+}
+
+/** What the timed delegate is remembered against: this system build (and its GPU driver) and app version. */
+function phoneBuild(info: NativeShellInfo | null): string {
+  const build = info?.build || (typeof navigator === "undefined" ? "" : navigator.userAgent);
+  return `${build}|${info?.version ?? ""}`;
 }
 
 let leftover: Promise<void> | null = null;
@@ -246,13 +284,13 @@ export function nativePoseFor(source: "camera" | "file"): boolean {
   return source === "camera" && !nativeBroken && nativePoseBuilt();
 }
 
-/** The engine switch's last choice in a debug build; native CPU otherwise. */
+/** The engine switch's last choice in a debug build; otherwise the delegate timed on this phone. */
 export function storedBackend(): PoseBackend {
   try {
     const value = typeof localStorage === "undefined" ? null : localStorage.getItem(BACKEND_KEY);
-    return value === "webview" || value === "native-gpu" ? value : "native-cpu";
+    return value === "webview" || value === "native-cpu" || value === "native-gpu" ? value : "native";
   } catch {
-    return "native-cpu";
+    return "native";
   }
 }
 
@@ -264,13 +302,17 @@ export function storeBackend(backend: PoseBackend): void {
   }
 }
 
-/** The switch steps through native CPU → native GPU → WebView. */
+/** The switch steps through native (timed) → native CPU → native GPU → WebView. */
 export function nextBackend(backend: PoseBackend): PoseBackend {
-  return backend === "native-cpu" ? "native-gpu" : backend === "native-gpu" ? "webview" : "native-cpu";
+  if (backend === "native") return "native-cpu";
+  if (backend === "native-cpu") return "native-gpu";
+  if (backend === "native-gpu") return "webview";
+  return "native";
 }
 
-export function backendDelegate(backend: PoseBackend): NativeDelegate {
-  return backend === "native-gpu" ? "GPU" : "CPU";
+/** The delegate a backend opens the camera with: "auto" for the one timed on this phone. */
+export function backendDelegate(backend: PoseBackend): NativeDelegate | "auto" {
+  return backend === "native" ? "auto" : backend === "native-gpu" ? "GPU" : "CPU";
 }
 
 /** A stage element's box for the native preview. */
@@ -421,16 +463,45 @@ export class NativeCamera {
   private readonly handles: PluginListenerHandle[] = [];
   private frameListener: ((frame: NativeFrame) => void) | null = null;
   private errorListener: ((message: string) => void) | null = null;
+  /** With delegate "auto": times this phone's delegates and moves the model (lib/vision/nativeDelegate.ts). */
+  private chooser: NativeDelegateChooser | null = null;
+  private busy: () => boolean = () => false;
+  private delegateListener: ((delegate: NativeDelegate, why: string) => void) | null = null;
 
   async start(options: NativeStartOptions): Promise<void> {
     addStyles();
     document.documentElement.classList.add(ROOT_CLASS);
+    const { delegate: asked, busy, ...rest } = options;
+    if (busy) this.busy = busy;
     try {
       await releaseLeftoverCamera();
       await this.listen(NativePose.addListener("frame", (raw) => this.receive(raw)));
       await this.listen(NativePose.addListener("error", (error) => this.errorListener?.(error.message)));
-      if (this.stopped) return;
-      const started = await NativePose.start(options);
+      let delegate: NativeDelegate = asked === "GPU" ? "GPU" : "CPU";
+      if (asked === "auto" && rest.model !== "none") {
+        const chooser = new NativeDelegateChooser(
+          { setDelegate: (to, checkFrames) => this.switchDelegate(to, checkFrames) },
+          phoneBuild(await nativeShellInfo()),
+          { onDecided: (to, why) => this.delegateListener?.(to, why) },
+        );
+        this.chooser = chooser;
+        delegate = chooser.first;
+      }
+      if (this.stopped) {
+        this.chooser?.close();
+        this.chooser = null;
+        return;
+      }
+      let started: Awaited<ReturnType<NativePosePlugin["start"]>>;
+      try {
+        started = await NativePose.start({ ...rest, delegate, checkFrames: !!this.chooser?.timing });
+      } catch (error) {
+        // The GPU this phone was timed on no longer loads: the CPU, remembered from now on.
+        const chooser = this.chooser;
+        if (!chooser || delegate !== "GPU" || (error as { code?: unknown } | null)?.code !== "MODEL" || this.stopped) throw error;
+        chooser.loadFailed(error instanceof Error ? error.message : String(error));
+        started = await NativePose.start({ ...rest, delegate: "CPU", checkFrames: false });
+      }
       this.session = started.session;
       this.delegate = started.delegate;
       this.clip = !!started.clip;
@@ -440,6 +511,19 @@ export class NativeCamera {
       await this.stop();
       throw error;
     }
+  }
+
+  /** Calls `listener` when this phone's delegate is decided (delegate "auto"), with the reason. */
+  onDelegate(listener: (delegate: NativeDelegate, why: string) => void): () => void {
+    this.delegateListener = listener;
+    return () => {
+      if (this.delegateListener === listener) this.delegateListener = null;
+    };
+  }
+
+  private switchDelegate(delegate: NativeDelegate, checkFrames: boolean): Promise<DelegateSwitch> {
+    if (this.stopped) return Promise.resolve({ delegate: this.delegate, ok: false, reason: "STOPPED" });
+    return NativePose.setDelegate({ delegate, checkFrames });
   }
 
   /** Calls `listener` for every analysed frame. Returns a function that stops the calls. */
@@ -599,6 +683,9 @@ export class NativeCamera {
     this.stopped = true;
     this.frameListener = null;
     this.errorListener = null;
+    this.delegateListener = null;
+    this.chooser?.close();
+    this.chooser = null;
     document.documentElement.classList.remove(ROOT_CLASS);
     const handles = this.handles.splice(0);
     const done = (async () => {
@@ -624,6 +711,9 @@ export class NativeCamera {
     const t = Math.max(raw.captureRt + this.offset, this.lastT + 0.01);
     this.lastT = t;
     this.delegate = raw.delegate;
+    const poses = raw.poses ?? [];
+    // Times the delegates between attempts on the full-frame model's own time, and moves the model.
+    this.chooser?.report(raw.delegate, raw.full ? raw.fullMs : null, poses.length, this.busy());
     const grey = toGrey(raw.grey);
     if (raw.grey) this.greyAskedAt = -Infinity;
     this.frameListener?.({

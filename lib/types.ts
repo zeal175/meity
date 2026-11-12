@@ -33,6 +33,26 @@ export interface Session {
   aadhaarId?: string | null;
   /** Athlete mode only: the single self profile on this device. */
   selfAthleteId?: string | null;
+  /** The account on this phone that signed in. */
+  accountId?: string | null;
+}
+
+/**
+ * A login registered on this phone. The password is kept only as a salted SHA-256 hash and is
+ * checked on the phone; there is no server in this build.
+ */
+export interface Account {
+  id: string;
+  role: Role;
+  name: string;
+  organisation: string;
+  email: string;
+  salt: string;
+  passwordHash: string;
+  aadhaarId: string | null;
+  /** Athlete accounts: their own profile, once made. */
+  athleteId: string | null;
+  createdAt: string;
 }
 
 export interface Athlete {
@@ -65,6 +85,11 @@ export interface Consent {
   scopes: ConsentScopes;
   grantedAt: string | null;
   revokedAt: string | null;
+  /** Athlete accounts ask a coach: the code shown to the coach, while the request waits. */
+  requestCode?: string | null;
+  requestedAt?: string | null;
+  /** Who approved it: the coach's name on this phone, or "Coach (code)" from another phone. */
+  approvedBy?: string | null;
 }
 
 export interface Assessment {
@@ -149,6 +174,8 @@ export interface Audit {
 export interface DB {
   version: 1;
   session: Session | null;
+  /** Logins registered on this phone. */
+  accounts: Account[];
   athletes: Athlete[];
   consents: Consent[];
   assessments: Assessment[];
@@ -201,6 +228,7 @@ export interface Protocol {
 export const emptyDb = (): DB => ({
   version: 1,
   session: null,
+  accounts: [],
   athletes: [],
   consents: [],
   assessments: [],

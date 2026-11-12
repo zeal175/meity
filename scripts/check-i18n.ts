@@ -40,6 +40,8 @@ const SKIP_FILES = new Set([
   "lib/auth.ts",
   // Native pose plugin bridge: CSS and plugin option names, no UI text.
   "lib/vision/nativePose.ts",
+  // Native delegate choice: reasons kept on the phone and shown only in debug builds, like the engine switch.
+  "lib/vision/nativeDelegate.ts",
   "components/Recorder.tsx",
   "components/CameraView.tsx",
   "components/LocalVideo.tsx",

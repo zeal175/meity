@@ -38,6 +38,7 @@ export const SPRINT = {
   rampShare: 0.05,
   confirmM: 1,
   confirmMs: 1500,
+  /** The runner unseen this long (ms, or four frame gaps on a slow phone) ends the run. */
   lostMs: 600,
   runnerHeightM: 1.6,
   runnerWidthM: 0.45,
@@ -79,6 +80,8 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
   let finished = false;
   let phase: Phase = "wait";
   let lastFrameT: number | null = null;
+  /** Time between frames (ms), the last few: a slow phone's frames are further apart. */
+  const gaps: number[] = [];
   let frameW = 0;
   let frames = 0;
   let stillSince: number | null = null;
@@ -187,6 +190,10 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
       }
       // A difference blob shows the change between the previous frame and this one.
       const tm = (lastFrameT + t) / 2;
+      if (t > lastFrameT) {
+        gaps.push(t - lastFrameT);
+        if (gaps.length > 15) gaps.shift();
+      }
       const running = armedT != null && !finished;
       if (running) frames += 1;
       const area = zoneArea(m);
@@ -293,7 +300,7 @@ export function createSprint(options: { calibration: Calibration; distanceM?: nu
             finished = true;
             emit(t, "finish", `Finish ${((finishT - onsetT) / 1000).toFixed(2)} s`, true, Math.round(finishT - onsetT) / 1000);
           }
-        } else if (lastRunnerT != null && tm - lastRunnerT > SPRINT.lostMs) {
+        } else if (lastRunnerT != null && tm - lastRunnerT > Math.max(SPRINT.lostMs, 4 * (gaps.length ? median(gaps) : 0))) {
           lost = true;
           finished = true;
         }

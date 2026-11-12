@@ -1,8 +1,10 @@
 package com.athletevision.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -14,6 +16,7 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -74,7 +77,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -84,6 +89,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 
@@ -110,6 +116,11 @@ import org.json.JSONException;
  *   the next frame after JS asks and sent with that frame;
  * - grey copies for the marks that follow the phone (lib/vision/anchor.ts), on request;
  * - motion blobs (sprint, medicine ball), the light reading, and the evidence-still ring.
+ *
+ * The live and closer-look models run on the CPU or the GPU delegate, whichever JS picked for
+ * this phone (lib/vision/nativeDelegate.ts). setDelegate moves them without touching the camera,
+ * and checks a GPU model against the CPU on this phone's own frames before it is used. The full
+ * model for precise looks always runs on the CPU.
  */
 @CapacitorPlugin(
     name = "NativePose",
@@ -150,10 +161,30 @@ public class NativePosePlugin extends Plugin {
     private static final long PACE_SLACK_NS = 4_000_000L;
     /** Pixel size a closer look is drawn at, the same as ZoomAssist's on the WebView path. */
     private static final int CROP_SIDE = 384;
+    /** Frames with somebody in view kept for checking a GPU model against the CPU, and how far apart. */
+    private static final int CHECK_FRAMES = 3;
+    private static final long CHECK_GAP_NS = 300_000_000L;
+    /**
+     * A GPU landmark within this of the CPU's (pixels at 640 long side) agrees even where the CPU
+     * barely moves after a one-pixel shift: the GPU computes in float16.
+     */
+    private static final double CHECK_FLOOR_PX = 2.0;
+    /** Landmarks the CPU sees at least this well are compared; with fewer than CHECK_POINTS, a frame says nothing. */
+    private static final float CHECK_SEEN = 0.5f;
+    private static final int CHECK_POINTS = 8;
+    /** Free memory above the phone's low-memory line (MB) needed before a GPU model is built, and left after. */
+    private static final long GPU_ROOM_BEFORE_MB = 500;
+    private static final long GPU_ROOM_AFTER_MB = 300;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     /** The model, frame copies and snapshots, one at a time and in order. */
     private ExecutorService worker;
+    /** Builds and checks the models setDelegate asks for, so frames go on while a GPU graph compiles. */
+    private ExecutorService builder;
+    /** Bumped by every setDelegate call: models an older call built are not swapped in. */
+    private final AtomicInteger delegateAsk = new AtomicInteger();
+    /** Keep frames with somebody in view while the CPU runs, for a GPU check (checkFrames). */
+    private volatile boolean keepChecks = false;
     /** Bumped by every start and stop on the main thread; work from an older session drops out. */
     private volatile int session = 0;
     private volatile long minGapNs = 0;
@@ -236,6 +267,10 @@ public class NativePosePlugin extends Plugin {
     // Worker thread.
     private PoseLandmarker live;
     private String liveDelegate = "CPU";
+    /** How the live model was made, so setDelegate can make it again on the other delegate. */
+    private LiveSettings liveSettings;
+    private final ArrayDeque<Bitmap> checkFrames = new ArrayDeque<>();
+    private long lastCheckNs = 0;
     private final Map<String, PoseLandmarker> stills = new HashMap<>();
     private final Map<String, ByteBuffer> models = new HashMap<>();
     private Bitmap frame;
@@ -255,6 +290,7 @@ public class NativePosePlugin extends Plugin {
     @Override
     public void load() {
         worker = Executors.newSingleThreadExecutor((runnable) -> new Thread(runnable, "av-native-pose"));
+        builder = Executors.newSingleThreadExecutor((runnable) -> new Thread(runnable, "av-native-pose-build"));
     }
 
     @PluginMethod
@@ -265,7 +301,20 @@ public class NativePosePlugin extends Plugin {
         out.put("cores", Runtime.getRuntime().availableProcessors());
         // Debug builds show the capture screen's engine switch; release builds do not.
         out.put("debug", (getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+        // The delegate timed on this phone holds until the system (and its GPU driver) or the app changes.
+        out.put("build", Build.FINGERPRINT);
+        out.put("version", appVersion());
         call.resolve(out);
+    }
+
+    private String appVersion() {
+        try {
+            PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
+            return info.versionName + " (" + code + ")";
+        } catch (Throwable error) {
+            return "";
+        }
     }
 
     /**
@@ -274,7 +323,7 @@ public class NativePosePlugin extends Plugin {
      * minTracking, maxFps (0 = every frame), rect ({ x, y, width, height, dpr } in CSS pixels),
      * analysisLong (1280 for a sharper analysis frame, else 640), zoom (load the closer-look models
      * now), precise (load the full model now), clip (bind VideoCapture so startClip can record),
-     * motion, keyFrames, keyFrameGapMs.
+     * motion, keyFrames, keyFrameGapMs, checkFrames (keep frames for a GPU check, setDelegate).
      */
     @PluginMethod
     public void start(PluginCall call) {
@@ -312,9 +361,12 @@ public class NativePosePlugin extends Plugin {
         final double gapMs = call.getDouble("keyFrameGapMs", 30.0);
         final boolean zoom = flag(call, "zoom");
         final boolean clip = flag(call, "clip");
+        final boolean checks = flag(call, "checkFrames");
         final JSObject rect = call.getObject("rect", null);
         main.post(() -> {
             final int id = ++session;
+            delegateAsk.incrementAndGet();
+            keepChecks = checks && !none;
             motionOn = motion;
             ringLimit = keyFrames;
             ringGapNs = (long) (Math.max(1, gapMs) * 1_000_000L);
@@ -360,6 +412,8 @@ public class NativePosePlugin extends Plugin {
     public void stop(PluginCall call) {
         main.post(() -> {
             ++session;
+            delegateAsk.incrementAndGet();
+            keepChecks = false;
             zoomAsk.set(null);
             preciseAsk.set(null);
             greyAsked.set(false);
@@ -370,8 +424,60 @@ public class NativePosePlugin extends Plugin {
                 closeLive();
                 closeStillModels();
                 clearRing();
+                clearCheckFrames();
                 call.resolve();
             });
+        });
+    }
+
+    /**
+     * Moves the live model, and the closer-look models, to { delegate: "CPU" | "GPU" } without
+     * touching the camera, so the marks and the screen stay as they are. The new models are built
+     * on the builder thread while frames go on, and swapped in between two frames. A newer call
+     * replaces one still building. { checkFrames }: keep frames for a GPU check from now on.
+     *
+     * A GPU model is used only after a check against the CPU on frames kept while the CPU ran: each
+     * frame goes through the CPU, through the GPU, and through the CPU again moved by one pixel.
+     * The GPU has to land as close to the CPU as the CPU lands to itself after that shift (or
+     * within CHECK_FLOOR_PX) on most of the frames. It is also refused on a low-RAM phone or
+     * without enough free memory before and after it is built.
+     *
+     * Answers { delegate (what runs now), ok, reason?, message?, gapPx?, noisePx?, frames?,
+     * passed?, availMb?, pssMb? }, ok false with reason MEMORY, MODEL, MISMATCH, NOBODY (no kept
+     * frame showed anybody), CANCELLED (a newer call) or STOPPED.
+     */
+    @PluginMethod
+    public void setDelegate(PluginCall call) {
+        final boolean gpu = "GPU".equalsIgnoreCase(call.getString("delegate", "CPU"));
+        final boolean keep = flag(call, "checkFrames");
+        final int ask = delegateAsk.incrementAndGet();
+        final int id = session;
+        worker.execute(() -> {
+            keepChecks = keep;
+            if (!keep) clearCheckFrames();
+            String now = liveDelegate;
+            if (id != session || live == null || liveSettings == null) {
+                answer(call, now, false, "STOPPED", "No live model is running.", null);
+                return;
+            }
+            if (now.equals(gpu ? "GPU" : "CPU")) {
+                answer(call, now, true, null, null, null);
+                return;
+            }
+            final List<Bitmap> frames = gpu ? takeCheckFrames() : new ArrayList<>();
+            if (gpu && frames.isEmpty()) {
+                // Nothing to check a GPU model with, so none is built.
+                answer(call, now, false, "NOBODY", "No kept frame showed anybody to compare the GPU with.", null);
+                return;
+            }
+            final LiveSettings settings = liveSettings;
+            final boolean zoom = zoomWanted || cropFollow != null || cropSearch != null;
+            try {
+                builder.execute(() -> buildFor(call, id, ask, gpu, settings, zoom, now, frames));
+            } catch (Throwable error) {
+                recycleAll(frames);
+                answer(call, now, false, "STOPPED", "The plugin is closing.", null);
+            }
         });
     }
 
@@ -652,6 +758,8 @@ public class NativePosePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         ++session;
+        delegateAsk.incrementAndGet();
+        keepChecks = false;
         zoomAsk.set(null);
         unbindCamera();
         teardownViews();
@@ -660,12 +768,17 @@ public class NativePosePlugin extends Plugin {
                 closeLive();
                 closeStillModels();
                 clearRing();
+                clearCheckFrames();
                 for (PoseLandmarker still : stills.values()) closeQuietly(still);
                 stills.clear();
-                models.clear();
+                synchronized (this) {
+                    models.clear();
+                }
             });
             worker.shutdown();
         }
+        // Models still building are closed by the builder when it sees the session has ended.
+        if (builder != null) builder.shutdown();
     }
 
     // ---------- model (worker thread) ----------
@@ -676,8 +789,10 @@ public class NativePosePlugin extends Plugin {
         closeStillModels();
         motionSensor.reset();
         clearRing();
+        clearCheckFrames();
         followTurn = 0;
         liveDelegate = gpu ? "GPU" : "CPU";
+        liveSettings = new LiveSettings(model, numPoses, minDetection, minPresence, minTracking);
         // Sprint reads motion only: no model, and frames still come for the motion and the light.
         live = noModel ? null : makeLandmarker(model, gpu, RunningMode.VIDEO, numPoses, minDetection, minPresence, minTracking, false);
         if (zoomWanted) {
@@ -688,8 +803,10 @@ public class NativePosePlugin extends Plugin {
         }
         if (preciseWanted) {
             // Loading the full model takes about a second on a budget phone: done now, not in the
-            // middle of an attempt. The WebView path's settings (CaptureScreen ensurePrecise).
-            preciseStill = makeLandmarker("full", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
+            // middle of an attempt. The WebView path's settings (CaptureScreen ensurePrecise). On the
+            // CPU whatever the live model runs on: precise looks give the measurements, and the GPU
+            // is only checked for the live model.
+            preciseStill = makeLandmarker("full", false, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
         }
         lastCaptureNs = 0;
         lastVideoMs = -1;
@@ -730,25 +847,25 @@ public class NativePosePlugin extends Plugin {
 
     /**
      * The .task file from the web assets, read once into direct memory. Read through a stream
-     * rather than a file descriptor, because the APK may store assets compressed.
+     * rather than a file descriptor, because the APK may store assets compressed. Each caller gets
+     * its own view of the bytes, since the worker and the builder thread (setDelegate) both make
+     * models.
      */
-    private ByteBuffer modelBuffer(String model) throws IOException {
+    private synchronized ByteBuffer modelBuffer(String model) throws IOException {
         ByteBuffer cached = models.get(model);
-        if (cached != null) {
-            cached.rewind();
-            return cached;
+        if (cached == null) {
+            try (InputStream in = getContext().getAssets().open(MODEL_DIR + "pose_landmarker_" + model + ".task", AssetManager.ACCESS_STREAMING)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream(10 << 20);
+                byte[] chunk = new byte[1 << 16];
+                for (int n = in.read(chunk); n > 0; n = in.read(chunk)) out.write(chunk, 0, n);
+                byte[] bytes = out.toByteArray();
+                cached = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
+                cached.put(bytes);
+                cached.rewind();
+                models.put(model, cached);
+            }
         }
-        try (InputStream in = getContext().getAssets().open(MODEL_DIR + "pose_landmarker_" + model + ".task", AssetManager.ACCESS_STREAMING)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(10 << 20);
-            byte[] chunk = new byte[1 << 16];
-            for (int n = in.read(chunk); n > 0; n = in.read(chunk)) out.write(chunk, 0, n);
-            byte[] bytes = out.toByteArray();
-            ByteBuffer buffer = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
-            buffer.put(bytes);
-            buffer.rewind();
-            models.put(model, buffer);
-            return buffer;
-        }
+        return cached.duplicate().order(ByteOrder.nativeOrder());
     }
 
     private void closeLive() {
@@ -780,6 +897,300 @@ public class NativePosePlugin extends Plugin {
         } catch (Throwable ignored) {
             // Already closed, or its graph failed.
         }
+    }
+
+    private static void closeAll(PoseLandmarker[] landmarkers) {
+        for (int i = 0; i < landmarkers.length; i++) {
+            closeQuietly(landmarkers[i]);
+            landmarkers[i] = null;
+        }
+    }
+
+    // ---------- moving the live model to the other delegate (setDelegate) ----------
+
+    /**
+     * Builder thread: the live model (and the closer-look ones, when this test uses them) for the
+     * delegate asked, checked first when it is the GPU, then handed to the worker to swap in.
+     * `before` is the delegate running when the call came.
+     */
+    private void buildFor(PluginCall call, int id, int ask, boolean gpu, LiveSettings s, boolean zoom, String before, List<Bitmap> frames) {
+        final String to = gpu ? "GPU" : "CPU";
+        final PoseLandmarker[] made = new PoseLandmarker[3];
+        final JSObject info = new JSObject();
+        try {
+            if (stale(call, id, ask, before, info)) return;
+            Memory start = null;
+            if (gpu) {
+                start = Memory.now(getContext());
+                start.into(info, null);
+                if (start.lowRam || start.low || start.roomMb < GPU_ROOM_BEFORE_MB) {
+                    String why = start.lowRam
+                        ? "a low-RAM phone"
+                        : String.format(Locale.US, "%d MB free above the low-memory line, %d needed", start.roomMb, GPU_ROOM_BEFORE_MB);
+                    answer(call, before, false, "MEMORY", "No GPU model: " + why + ".", info);
+                    return;
+                }
+            }
+            made[0] = makeLandmarker(s.model, gpu, RunningMode.VIDEO, s.numPoses, s.minDetection, s.minPresence, s.minTracking, false);
+            if (zoom) {
+                // Two poses and 0.45 everywhere, as openLive makes them.
+                made[1] = makeLandmarker("lite", gpu, RunningMode.VIDEO, 2, 0.45f, 0.45f, 0.45f, false);
+                made[2] = makeLandmarker("lite", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, false);
+            }
+            if (gpu) {
+                Memory built = Memory.now(getContext());
+                built.into(info, start);
+                if (built.low || built.roomMb < GPU_ROOM_AFTER_MB) {
+                    closeAll(made);
+                    String why = String.format(Locale.US, "%d MB free above the low-memory line once built, %d needed", built.roomMb, GPU_ROOM_AFTER_MB);
+                    answer(call, before, false, "MEMORY", "No GPU model: " + why + ".", info);
+                    return;
+                }
+                if (stale(call, id, ask, before, info)) {
+                    closeAll(made);
+                    return;
+                }
+                GpuCheck check = checkGpu(s, frames);
+                check.into(info);
+                Log.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "GPU check: %d of %d frames agree, gap %.2f px, CPU one-pixel noise %.2f px; free %d -> %d MB, app %d -> %d MB",
+                        check.passed,
+                        check.frames(),
+                        check.frames() > 0 ? median(check.gaps) : Double.NaN,
+                        check.frames() > 0 ? median(check.noises) : Double.NaN,
+                        start.availMb,
+                        built.availMb,
+                        start.pssMb,
+                        built.pssMb
+                    )
+                );
+                if (check.frames() == 0) {
+                    closeAll(made);
+                    answer(call, before, false, "NOBODY", "No kept frame showed anybody to compare the GPU with.", info);
+                    return;
+                }
+                if (!check.agrees()) {
+                    closeAll(made);
+                    String why = String.format(
+                        Locale.US,
+                        "%d of %d frames agree with the CPU (gap %.1f px, CPU noise %.1f px)",
+                        check.passed,
+                        check.frames(),
+                        median(check.gaps),
+                        median(check.noises)
+                    );
+                    answer(call, before, false, "MISMATCH", "GPU landmarks differ: " + why + ".", info);
+                    return;
+                }
+            }
+        } catch (Throwable error) {
+            Log.e(TAG, "setDelegate " + to, error);
+            closeAll(made);
+            answer(call, before, false, "MODEL", "The " + to + " model could not be made: " + error.getMessage(), info);
+            return;
+        } finally {
+            recycleAll(frames);
+        }
+        try {
+            worker.execute(() -> swapIn(call, id, ask, to, made, info));
+        } catch (Throwable error) {
+            closeAll(made);
+            answer(call, before, false, "STOPPED", "The plugin is closing.", info);
+        }
+    }
+
+    /** True (and answered) when the camera stopped or a newer setDelegate came since this one. */
+    private boolean stale(PluginCall call, int id, int ask, String before, JSObject info) {
+        if (id == session && ask == delegateAsk.get()) return false;
+        answer(call, before, false, id != session ? "STOPPED" : "CANCELLED", null, info);
+        return true;
+    }
+
+    /** Worker thread, between two frames: the models buildFor made take over, unless a newer call or a stop came first. */
+    private void swapIn(PluginCall call, int id, int ask, String to, PoseLandmarker[] made, JSObject info) {
+        if (id != session || live == null || ask != delegateAsk.get()) {
+            closeAll(made);
+            answer(call, liveDelegate, false, id != session || live == null ? "STOPPED" : "CANCELLED", null, info);
+            return;
+        }
+        closeQuietly(live);
+        closeQuietly(cropFollow);
+        closeQuietly(cropSearch);
+        live = made[0];
+        cropFollow = made[1];
+        cropSearch = made[2];
+        liveDelegate = to;
+        // The next frame runs the full frame, and the new VIDEO models start from it.
+        followTurn = 0;
+        Log.i(TAG, "live model now on the " + to);
+        answer(call, to, true, null, null, info);
+    }
+
+    private static void answer(PluginCall call, String delegate, boolean ok, String reason, String message, JSObject info) {
+        JSObject out = info != null ? info : new JSObject();
+        out.put("delegate", delegate);
+        out.put("ok", ok);
+        if (reason != null) out.put("reason", reason);
+        if (message != null) out.put("message", message);
+        call.resolve(out);
+    }
+
+    /**
+     * The GPU against the CPU on the kept frames, both in IMAGE mode so tracking plays no part:
+     * per frame, how far the GPU's landmarks are from the CPU's, and how far the CPU's own move
+     * when the picture moves by one pixel (the model's noise on that picture). Both models are
+     * closed afterwards.
+     */
+    private GpuCheck checkGpu(LiveSettings s, List<Bitmap> frames) throws IOException {
+        GpuCheck check = new GpuCheck();
+        if (frames.isEmpty()) return check;
+        PoseLandmarker cpu = null;
+        PoseLandmarker gpu = null;
+        try {
+            cpu = makeLandmarker(s.model, false, RunningMode.IMAGE, s.numPoses, s.minDetection, s.minPresence, s.minTracking, false);
+            gpu = makeLandmarker(s.model, true, RunningMode.IMAGE, s.numPoses, s.minDetection, s.minPresence, s.minTracking, false);
+            for (Bitmap picture : frames) {
+                int w = picture.getWidth();
+                int h = picture.getHeight();
+                if (w < 16 || h < 16) continue;
+                List<NormalizedLandmark> ref = largestPose(cpu.detect(new BitmapImageBuilder(picture).build()), w, h);
+                if (ref == null) continue;
+                Bitmap moved = Bitmap.createBitmap(picture, 1, 1, w - 1, h - 1);
+                PoseLandmarkerResult shifted;
+                try {
+                    shifted = cpu.detect(new BitmapImageBuilder(moved).build());
+                } finally {
+                    if (moved != picture) moved.recycle();
+                }
+                PoseLandmarkerResult onGpu = gpu.detect(new BitmapImageBuilder(picture).build());
+                double scale = 640.0 / Math.max(w, h);
+                double noise = gapFrom(ref, w, h, shifted, w - 1, h - 1, 1, scale);
+                double gap = gapFrom(ref, w, h, onGpu, w, h, 0, scale);
+                // Too few landmarks seen well, or a picture the CPU loses after a one-pixel move:
+                // it says nothing about the GPU.
+                if (Double.isNaN(gap) || Double.isNaN(noise) || Double.isInfinite(noise)) continue;
+                check.add(gap, noise);
+            }
+        } finally {
+            closeQuietly(cpu);
+            closeQuietly(gpu);
+        }
+        return check;
+    }
+
+    /** The pose that covers the most of the picture (the person nearest the phone), or null. */
+    private static List<NormalizedLandmark> largestPose(PoseLandmarkerResult result, int w, int h) {
+        if (result == null) return null;
+        List<NormalizedLandmark> best = null;
+        double bestArea = -1;
+        for (List<NormalizedLandmark> pose : result.landmarks()) {
+            double minX = Double.MAX_VALUE;
+            double minY = Double.MAX_VALUE;
+            double maxX = -Double.MAX_VALUE;
+            double maxY = -Double.MAX_VALUE;
+            for (NormalizedLandmark p : pose) {
+                if (seen(p) < CHECK_SEEN) continue;
+                minX = Math.min(minX, p.x() * w);
+                maxX = Math.max(maxX, p.x() * w);
+                minY = Math.min(minY, p.y() * h);
+                maxY = Math.max(maxY, p.y() * h);
+            }
+            double area = maxX < minX ? 0 : (maxX - minX) * (maxY - minY);
+            if (area > bestArea) {
+                bestArea = area;
+                best = pose;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Mean distance, in pixels at 640 long side, from the landmarks `ref` sees well (on its rw × rh
+     * picture) to the same landmarks of the matching pose in `result`, whose picture was w × h and
+     * started `offset` pixels into ref's. The matching pose is the one whose same landmarks are
+     * centred nearest. NaN when ref sees too few; infinity when `result` found nobody.
+     */
+    private static double gapFrom(List<NormalizedLandmark> ref, int rw, int rh, PoseLandmarkerResult result, int w, int h, int offset, double scale) {
+        int n = 0;
+        double rx = 0;
+        double ry = 0;
+        for (NormalizedLandmark p : ref) {
+            if (seen(p) < CHECK_SEEN) continue;
+            rx += p.x() * rw;
+            ry += p.y() * rh;
+            n++;
+        }
+        if (n < CHECK_POINTS) return Double.NaN;
+        rx /= n;
+        ry /= n;
+        if (result == null) return Double.POSITIVE_INFINITY;
+        List<NormalizedLandmark> match = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (List<NormalizedLandmark> pose : result.landmarks()) {
+            if (pose.size() != ref.size()) continue;
+            double cx = 0;
+            double cy = 0;
+            for (int i = 0; i < ref.size(); i++) {
+                if (seen(ref.get(i)) < CHECK_SEEN) continue;
+                cx += offset + pose.get(i).x() * w;
+                cy += offset + pose.get(i).y() * h;
+            }
+            double d = Math.hypot(cx / n - rx, cy / n - ry);
+            if (d < nearest) {
+                nearest = d;
+                match = pose;
+            }
+        }
+        if (match == null) return Double.POSITIVE_INFINITY;
+        double sum = 0;
+        for (int i = 0; i < ref.size(); i++) {
+            NormalizedLandmark a = ref.get(i);
+            if (seen(a) < CHECK_SEEN) continue;
+            NormalizedLandmark b = match.get(i);
+            sum += Math.hypot(offset + b.x() * w - a.x() * rw, offset + b.y() * h - a.y() * rh);
+        }
+        return (sum / n) * scale;
+    }
+
+    private static double median(List<Double> values) {
+        if (values.isEmpty()) return Double.NaN;
+        List<Double> sorted = new ArrayList<>(values);
+        Collections.sort(sorted);
+        int mid = sorted.size() / 2;
+        return sorted.size() % 2 == 1 ? sorted.get(mid) : (sorted.get(mid - 1) + sorted.get(mid)) / 2;
+    }
+
+    /** Worker thread: a copy of this frame for a later GPU check; the oldest goes beyond CHECK_FRAMES. */
+    private void keepCheckFrame(Bitmap src) {
+        if (src == null || src.isRecycled()) return;
+        Bitmap copy = src.copy(Bitmap.Config.ARGB_8888, false);
+        if (copy == null) return;
+        checkFrames.addLast(copy);
+        while (checkFrames.size() > CHECK_FRAMES) checkFrames.removeFirst().recycle();
+    }
+
+    /** Worker thread: the kept frames, now the builder's to recycle. */
+    private List<Bitmap> takeCheckFrames() {
+        List<Bitmap> out = new ArrayList<>(checkFrames);
+        checkFrames.clear();
+        lastCheckNs = 0;
+        return out;
+    }
+
+    private void clearCheckFrames() {
+        recycleAll(new ArrayList<>(checkFrames));
+        checkFrames.clear();
+        lastCheckNs = 0;
+    }
+
+    private static void recycleAll(List<Bitmap> bitmaps) {
+        for (Bitmap bitmap : bitmaps) {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+        }
+        bitmaps.clear();
     }
 
     // ---------- frames (worker thread) ----------
@@ -829,6 +1240,17 @@ public class NativePosePlugin extends Plugin {
             if (ringOn && ringLimit > 0 && frame != null && (lastRingNs == 0 || captureNs - lastRingNs >= ringGapNs)) {
                 lastRingNs = captureNs;
                 pushRing(frame, captureRtNs);
+            }
+            // Frames the CPU found somebody on, for checking a GPU model against it (setDelegate).
+            if (
+                keepChecks &&
+                result != null &&
+                !result.landmarks().isEmpty() &&
+                "CPU".equals(liveDelegate) &&
+                (lastCheckNs == 0 || captureNs - lastCheckNs >= CHECK_GAP_NS)
+            ) {
+                lastCheckNs = captureNs;
+                keepCheckFrame(frame);
             }
             double prepMs = (ran - began) / 1e6;
             double fullMs = (done - ran) / 1e6;
@@ -952,7 +1374,7 @@ public class NativePosePlugin extends Plugin {
                 return out;
             }
             if (preciseStill == null) {
-                preciseStill = makeLandmarker("full", "GPU".equals(liveDelegate), RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
+                preciseStill = makeLandmarker("full", false, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
             }
             double k = Math.min(1.0, PRECISE_SIDE / (double) Math.max(cw, ch));
             int sw = Math.max(1, (int) Math.round(cw * k));
@@ -1704,6 +2126,101 @@ public class NativePosePlugin extends Plugin {
             this.x = x;
             this.y = y;
             this.s = s;
+        }
+    }
+
+    /** How the live model was made (start), so setDelegate makes the same one on the other delegate. */
+    private static final class LiveSettings {
+        final String model;
+        final int numPoses;
+        final float minDetection;
+        final float minPresence;
+        final float minTracking;
+
+        LiveSettings(String model, int numPoses, float minDetection, float minPresence, float minTracking) {
+            this.model = model;
+            this.numPoses = numPoses;
+            this.minDetection = minDetection;
+            this.minPresence = minPresence;
+            this.minTracking = minTracking;
+        }
+    }
+
+    /** Per checked frame: how far the GPU landed from the CPU, and the CPU's own one-pixel noise. */
+    private static final class GpuCheck {
+        final List<Double> gaps = new ArrayList<>();
+        final List<Double> noises = new ArrayList<>();
+        int passed = 0;
+
+        void add(double gap, double noise) {
+            gaps.add(gap);
+            noises.add(noise);
+            if (gap <= Math.max(CHECK_FLOOR_PX, noise)) passed++;
+        }
+
+        int frames() {
+            return gaps.size();
+        }
+
+        /** Most of the checked frames agree. */
+        boolean agrees() {
+            return frames() > 0 && passed * 2 > frames();
+        }
+
+        void into(JSObject out) {
+            out.put("frames", frames());
+            out.put("passed", passed);
+            if (frames() == 0) return;
+            // A GPU that found nobody is infinitely far; JSON has no infinity.
+            out.put("gapPx", round(Math.min(999, median(gaps)), 100));
+            out.put("noisePx", round(Math.min(999, median(noises)), 100));
+        }
+    }
+
+    /** Memory as the system sees it, and this app's own share (PSS, which counts GPU buffers on most phones). */
+    private static final class Memory {
+        final long availMb;
+        /** Free memory above the line where Android starts closing background apps. */
+        final long roomMb;
+        final long pssMb;
+        final boolean low;
+        final boolean lowRam;
+
+        private Memory(long availMb, long roomMb, long pssMb, boolean low, boolean lowRam) {
+            this.availMb = availMb;
+            this.roomMb = roomMb;
+            this.pssMb = pssMb;
+            this.low = low;
+            this.lowRam = lowRam;
+        }
+
+        static Memory now(Context context) {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            if (am != null) am.getMemoryInfo(info);
+            Debug.MemoryInfo own = new Debug.MemoryInfo();
+            Debug.getMemoryInfo(own);
+            return new Memory(
+                info.availMem >> 20,
+                (info.availMem - info.threshold) >> 20,
+                own.getTotalPss() >> 10,
+                info.lowMemory,
+                am != null && am.isLowRamDevice()
+            );
+        }
+
+        /** availMb and pssMb into `out`: [before, now], or [now] alone. */
+        void into(JSObject out, Memory before) {
+            JSArray avail = new JSArray();
+            JSArray pss = new JSArray();
+            if (before != null) {
+                avail.put(before.availMb);
+                pss.put(before.pssMb);
+            }
+            avail.put(availMb);
+            pss.put(pssMb);
+            out.put("availMb", avail);
+            out.put("pssMb", pss);
         }
     }
 }

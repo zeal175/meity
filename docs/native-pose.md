@@ -3,9 +3,11 @@
 **Status (12 Nov 2026).** On Android every filmed test runs natively by default: height, sit and
 reach, vertical jump, broad jump, medicine ball, 30 m, 4×10 m and sit-ups. The plugin is in debug
 and release APKs built with `nativePose=true` in `android/gradle.properties` (the default in this
-repository). Native CPU is the default. If the native path fails on a phone, the capture screen
-moves to the WebView path by itself (see "Falling back"). The engine switch (Native CPU → Native
-GPU → WebView) shows only in debug builds. iPhones, the web and uploaded videos stay on the
+repository). The live model starts on the CPU delegate, and each phone is timed once between
+attempts: the GPU is used only where it is clearly faster and gives the same landmarks (see "The
+delegate"). If the native path fails on a phone, the capture screen moves to the WebView path by
+itself (see "Falling back"). The engine switch (Native auto → Native CPU → Native GPU → WebView)
+shows only in debug builds. iPhones, the web and uploaded videos stay on the
 WebView path.
 
 - Done: the plugin, the closer look (`ZoomAssist`), the attempt clip, and since 12 Nov the rest of
@@ -74,8 +76,8 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
 - `components/capture/CaptureScreen.tsx`: on the native path the camera and the models come from
   the plugin. The analyzers, the overlay and the marks code are the same on both paths.
 - The switch is a chip in the capture screen's header, shown only in debug builds that have the
-  plugin. It steps Native CPU → Native GPU → WebView and reopens the camera, with the marks placed
-  again. The choice is saved per phone (`athletevision.poseBackend.v1` in localStorage). The
+  plugin. It steps Native auto (the delegate timed on this phone) → Native CPU → Native GPU →
+  WebView and reopens the camera, with the marks placed again. The choice is saved per phone (`athletevision.poseBackend.v1` in localStorage). The
   header line shows the path, the delegate and the average model time, and the full model's time
   on tests with precise looks.
 
@@ -88,11 +90,28 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
   RGB natively, where the WebView decodes through its own pipeline. The prototype's
   `detectImage` call runs one picture through the native model, so the two paths can be compared
   on the same frames.
-- **The delegate.** Native CPU is the default on every phone; Native GPU is chosen only with the
-  debug switch. The WebView path times its delegates on each phone and keeps the faster, but the
-  native path does not do that yet. Which one is faster depends on the phone: on the Galaxy A36
-  Native GPU was slower and used about 400 MB more, while on the CPH1823 it was about 3× faster
-  (see "Phones").
+- **The delegate.** Which one is faster depends on the phone: on the Galaxy A36 Native GPU was
+  slower and used about 400 MB more, while on the CPH1823 it was about 3× faster (see "Phones").
+  So each phone is timed once (`lib/vision/nativeDelegate.ts`, plugin method `setDelegate`):
+  - The camera opens on the CPU, or on the delegate already remembered for the phone.
+  - Between attempts, on frames with somebody in view, `DelegateProbe` times the CPU. A CPU fast
+    enough (25 ms) is kept without trying the GPU.
+  - Otherwise the plugin builds the GPU model on a second thread while the CPU goes on, with the
+    camera left as it is. It first needs 500 MB free above the phone's low-memory line, and 300 MB
+    left once the model is built; low-RAM phones are refused.
+  - Before the GPU is used, its landmarks are checked against the CPU's on three frames the CPU
+    saw (kept 0.3 s apart): each frame goes through the CPU, the GPU, and the CPU again moved by
+    one pixel. The GPU has to land as close to the CPU as the CPU lands to itself after that shift
+    (or within 2 px at 640) on most of the frames. Otherwise it is refused as a mismatch.
+  - The GPU is then timed the same way and kept only if it is at least 15% faster; a tie stays on
+    the CPU, which costs less memory.
+  - Nothing is timed and the model is not moved during an attempt; a GPU still being built is
+    called off.
+  - The answer is remembered (`athletevision.nativeDelegate.v1`) for the phone's system build and
+    the app version, so a system update (new GPU driver) or an app update times it again. A GPU
+    try that never ends cleanly (the app closed, or the camera stalled) counts, and after two the
+    GPU is left alone. The full model for precise looks always runs on the CPU.
+  - Debug builds say the answer and why ("Native GPU: GPU 48 ms, CPU 140 ms.").
 - **VIDEO mode on the analyzer thread, not LIVE_STREAM.** Both run the same graph with tracking
   between frames, so accuracy is the same. VIDEO mode returns synchronously, which gives an exact
   time per frame. CameraX's "keep only the latest" setting drops frames while the model is busy,
@@ -166,7 +185,8 @@ frame has arrived for 4 s while the app is in front (and then for the rest of th
 refused camera permission is shown, as on the WebView path. The marks are placed again after the
 move, because the two cameras' frames need not cover the same view. Debug builds also say why.
 If the GPU delegate does not load (Native GPU, chosen with the debug switch), the screen moves to
-Native CPU instead and keeps that choice; debug builds say why. The header always names the
+Native CPU instead and keeps that choice; debug builds say why. On Native auto, a GPU remembered
+for the phone that no longer loads is replaced by the CPU, remembered from then on. The header always names the
 delegate in use, so a measurement never shows one delegate under another's name.
 
 ## Code that reads pixels in JS
@@ -355,8 +375,10 @@ How to measure:
 3. Open the camera with an athlete lying in view. Read the header (path, delegate, average model
    ms) and the fps chip on the ready screen. From there on the model runs at the camera rate. On
    the native path, `adb logcat -s AVNativePose` also prints fps and ms every two seconds.
-4. Step the chip: Native CPU, then Native GPU, then WebView. The WebView path picks its own
-   delegate by timing, and the header names it.
+4. Step the chip: Native auto, Native CPU, Native GPU, then WebView. Native auto and the WebView
+   path pick their delegate by timing, and the header names it. To time a phone again, clear
+   `athletevision.nativeDelegate.v1` from localStorage; `adb logcat -s AVNativePose` prints the
+   GPU check ("GPU check: 3 of 3 frames agree, …").
 5. Run one full attempt on each path, and check the clip's sound and frame rate. The app cache
    holds the last native clip: find its name with `adb shell run-as com.athletevision.app ls cache`,
    then copy it off with `adb exec-out run-as com.athletevision.app cat cache/<name> > clip.mp4`.
@@ -476,8 +498,11 @@ up), read from the plugin's frame events and the header.
 | Sit-ups | Native | CPU | 640×480 | 239 | 4 |
 
 - **Native GPU is the fast path on this phone,** about 3× Native CPU. On the Galaxy A36 it was
-  the other way round. The WebView path times its delegates on each phone and keeps the faster;
-  the native path does not yet (see "Choices").
+  the other way round. Both paths now time their delegates on each phone and keep the faster (see
+  "The delegate" under "Choices"). On the SM-A176W (3.4 GB, about 285 MB free with the app
+  open, the app itself about 490 MB) the native timing asked for the GPU and the plugin refused it
+  for memory before building anything; the CPU went on at 66–120 ms. The GPU branch (build, check,
+  swap, timing) still has to be seen on a phone with more room, such as this one.
 - **Sit-ups was the slowest,** at about 4 fps on Native CPU. With nobody on the mat, the closer
   look searched a square of the frame on every other frame, on top of the full frame (142 ms).
   With an athlete it follows a crop instead and runs the full frame on every third frame only;
@@ -519,8 +544,10 @@ visibility above 0.5):
 Also checked on this phone: the native camera opens on all eight filmed tests; the marks are
 placed with the loupe showing the native frame; grey pictures for the marks come back (480×640
 upright, 640×480 sideways); Start becomes available on each test with marks. The sideways tests
-needed the phone's auto-rotate on: with rotation locked the screen stays upright, so those tests
-keep asking for the phone to be turned even when it is. Stopping the native camera behind the
+needed the phone's auto-rotate on: with rotation locked the screen stayed upright, so those tests
+kept asking for the phone to be turned even when it was. Since then the app turns its screen
+with the phone while a filmed test is open, whatever the rotation lock says (`followPhone` in
+the `Station` plugin, see `TECHNICAL_DOCUMENTATION.md`). Stopping the native camera behind the
 screen's back moved the screen to the WebView path in 4.5 s, and setup carried on there. Over the
 whole session the app opened no
 network socket at all (`/proc/net/tcp*` and `udp*` by the app's uid, read every second), and

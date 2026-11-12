@@ -84,7 +84,7 @@ export function walkthroughView(input: WalkthroughInput): WalkthroughView {
       actions: ["back-to-setup", "undo", "move-card"],
     });
   }
-  if (showError) panels.push({ id: "error", actions: ["close"] });
+  if (showError) panels.push({ id: "error", actions: source === "camera" ? ["close", "try-again"] : ["close"] });
   if (showAnnounce) panels.push({ id: "announce", actions: ["skip"] });
   if (showFpsHint) panels.push({ id: "fps", actions: ["dismiss"] });
   if (showNotice) panels.push({ id: "notice", actions: ["dismiss"] });
