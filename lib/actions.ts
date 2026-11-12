@@ -1,7 +1,9 @@
 import { getProtocol, isMinor } from "./domain";
 import type {
+  Account,
   Assessment,
   Athlete,
+  Consent,
   Attempt,
   AttemptDetails,
   ConsentScopes,
@@ -55,6 +57,107 @@ export function signIn(db: DB, session: Session): DB {
     ...db,
     session,
     audit: [...db.audit, audit(session.name, "sign-in", "session", session.role)],
+  };
+}
+
+/** Registers an account on this phone (the caller checked the email is free). */
+export function registerAccount(db: DB, account: Account): DB {
+  return {
+    ...db,
+    accounts: [...db.accounts.filter((item) => item.email !== account.email), account],
+    audit: [...db.audit, audit(account.name, "register", "account", account.role)],
+  };
+}
+
+/** Signs an account in; an athlete account brings back its own profile. */
+export function signInAccount(db: DB, account: Account): DB {
+  let athleteId =
+    account.role === "athlete" && account.athleteId && db.athletes.some((item) => item.id === account.athleteId)
+      ? account.athleteId
+      : null;
+  if (account.role === "athlete" && !athleteId) {
+    // A profile made before accounts existed on this phone: the one with the login's name and academy.
+    const claimed = new Set(db.accounts.map((item) => item.athleteId).filter(Boolean));
+    const matches = db.athletes.filter(
+      (item) => item.name === account.name && item.organisation === account.organisation && !claimed.has(item.id),
+    );
+    if (matches.length === 1) {
+      athleteId = matches[0].id;
+      db = { ...db, accounts: db.accounts.map((item) => (item.id === account.id ? { ...item, athleteId } : item)) };
+    }
+  }
+  return signIn(db, {
+    name: account.name,
+    organisation: account.organisation,
+    role: account.role,
+    email: account.email,
+    aadhaarId: account.aadhaarId,
+    accountId: account.id,
+    selfAthleteId: athleteId,
+    signedInAt: now(),
+  });
+}
+
+/** Athlete accounts: the profile they made is theirs on every later sign-in. */
+export function linkAccountAthlete(db: DB, athleteId: string): DB {
+  const accountId = db.session?.accountId;
+  if (!accountId) return db;
+  return {
+    ...db,
+    accounts: db.accounts.map((item) => (item.id === accountId ? { ...item, athleteId } : item)),
+  };
+}
+
+const FULL_SCOPES: ConsentScopes = { capture: true, storage: true, analysis: true, sharing: false };
+
+/** The athlete asks a coach to approve testing. Keeps an earlier code that is still waiting. */
+export function requestConsent(db: DB, input: { athleteId: string; code: string; grantedBy: string; actor: string }): DB {
+  const existing = db.consents.find((item) => item.athleteId === input.athleteId);
+  if (existing?.requestCode && !existing.grantedAt) return db;
+  const row: Consent = {
+    id: existing?.id ?? uid(),
+    athleteId: input.athleteId,
+    grantedBy: input.grantedBy.trim(),
+    scopes: existing?.scopes ?? FULL_SCOPES,
+    grantedAt: null,
+    revokedAt: null,
+    requestCode: input.code,
+    requestedAt: now(),
+    approvedBy: null,
+  };
+  const consents = existing
+    ? db.consents.map((item) => (item.athleteId === input.athleteId ? row : item))
+    : [...db.consents, row];
+  return { ...db, consents, audit: [...db.audit, audit(input.actor, "request", "consent", row.id)] };
+}
+
+/** A coach approved the waiting request: on this phone, or by an approval code from theirs. */
+export function approveConsent(db: DB, input: { athleteId: string; approvedBy: string; actor: string }): DB {
+  const existing = db.consents.find((item) => item.athleteId === input.athleteId);
+  if (!existing) return db;
+  const row: Consent = {
+    ...existing,
+    scopes: { ...FULL_SCOPES, sharing: existing.scopes.sharing },
+    grantedAt: now(),
+    revokedAt: null,
+    requestCode: null,
+    approvedBy: input.approvedBy,
+  };
+  return {
+    ...db,
+    consents: db.consents.map((item) => (item.athleteId === input.athleteId ? row : item)),
+    audit: [...db.audit, audit(input.actor, "approve", "consent", row.id)],
+  };
+}
+
+/** The athlete withdraws a waiting request. */
+export function cancelConsentRequest(db: DB, athleteId: string, actor: string): DB {
+  const existing = db.consents.find((item) => item.athleteId === athleteId);
+  if (!existing?.requestCode || existing.grantedAt) return db;
+  return {
+    ...db,
+    consents: db.consents.map((item) => (item.athleteId === athleteId ? { ...item, requestCode: null, requestedAt: null } : item)),
+    audit: [...db.audit, audit(actor, "cancel", "consent", existing.id)],
   };
 }
 
@@ -159,13 +262,15 @@ export function grantConsent(
   if (!input.scopes.capture || !input.scopes.storage || !input.scopes.analysis) return db;
   if (!input.grantedBy.trim()) return db;
   const existing = db.consents.find((item) => item.athleteId === input.athleteId);
-  const row = {
+  const row: Consent = {
     id: existing?.id ?? input.id,
     athleteId: input.athleteId,
     grantedBy: input.grantedBy.trim(),
     scopes: input.scopes,
     grantedAt: now(),
     revokedAt: null,
+    requestCode: null,
+    approvedBy: input.actor,
   };
   const consents = existing
     ? db.consents.map((item) => (item.athleteId === input.athleteId ? row : item))

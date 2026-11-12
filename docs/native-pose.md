@@ -1,24 +1,31 @@
 # Native pose inference on Android: design note
 
-**Status.** This is a prototype, for sit-ups, on Android only. It sits behind a switch on the
-capture screen and is off by default. It is built only into debug APKs, and only with
-`nativePose=true` in `android/gradle.properties`, so release APKs are unchanged.
+**Status (12 Nov 2026).** On Android every filmed test runs natively by default: height, sit and
+reach, vertical jump, broad jump, medicine ball, 30 m, 4×10 m and sit-ups. The plugin is in debug
+and release APKs built with `nativePose=true` in `android/gradle.properties` (the default in this
+repository). The live model starts on the CPU delegate, and each phone is timed once between
+attempts: the GPU is used only where it is clearly faster and gives the same landmarks (see "The
+delegate"). If the native path fails on a phone, the capture screen moves to the WebView path by
+itself (see "Falling back"). The engine switch (Native auto → Native CPU → Native GPU → WebView)
+shows only in debug builds. iPhones, the web and uploaded videos stay on the
+WebView path.
 
-- Done: the plugin, the switch, the closer look (`ZoomAssist`) and the attempt clip.
-- Checked on the emulator (11 Nov): the native landmarks match the WASM ones on the same
-  pictures. A full attempt gives a result, the evidence still and an MP4 with a sound track. The
-  switch steps through all three paths, and a delegate that fails to load leaves the switch on the
-  error card. The WebView's engines are freed when the native camera starts. Nothing reached the
-  network. See "Measurements" and "Network".
-- Measured on a phone (Galaxy A36, mid-range, 11 Nov): Native CPU is the fastest path and the
-  screen stays smooth, but the lead is small during a recorded attempt. On a budget phone (Galaxy
-  A17 5G, 11–12 Nov) the native path ran the model 2.7–3.7× faster than the WebView. See
-  "Phones". Still to come: a live athlete in front of the camera rather than a video on a screen.
-- **Reached from the session flow in debug builds.** Since commit 0e1d2bb (11 Nov) every filmed
-  test, sit-ups included, opens `CaptureScreen`, so the switch shows on the sit-ups camera screen.
-  `NATIVE_TESTS` in `lib/vision/nativePose.ts` is still sit-ups only. Between c0ac1eb (8 Nov) and
-  then, sit-ups went through `components/Recorder.tsx` and only the unlinked test page
-  `app/dev-capture/page.tsx` reached the native path.
+- Done: the plugin, the closer look (`ZoomAssist`), the attempt clip, and since 12 Nov the rest of
+  what the tests read from the camera: precise looks, the person mask and grey patches (height, sit
+  and reach, broad jump), grey pictures for the marks that follow the phone, motion blobs (30 m,
+  medicine ball), the evidence-still ring, the marking loupe and 1280 px frames for height.
+- Checked on the emulator (11 Nov, sit-ups): the native landmarks match the WASM ones on the same
+  pictures. A full attempt gives a result, the evidence still and an MP4 with a sound track.
+  Nothing reached the network. See "Measurements" and "Network".
+- Measured on phones (sit-ups, 11–12 Nov): on a mid-range Galaxy A36, Native CPU is the fastest
+  path and the screen stays smooth, but the lead is small during a recorded attempt. On a budget
+  Galaxy A17 5G the native path ran the model 2.7–3.7× faster than the WebView. See "Phones".
+- Opened on an older OPPO CPH1823 (12 Nov): all eight filmed tests run natively there. On the
+  seven that have marks, the marks were placed through the loupe and Start became available.
+  Native GPU was about 3× faster than Native CPU on that phone. On the same pictures, the native and WebView landmarks differ by less
+  than moving the picture by one pixel changes them. See "Phones".
+- **Not yet checked: a whole attempt of the seven other tests on the native path, and a live
+  athlete** in front of the camera rather than a video on a screen or an empty room.
 
 ## Why
 
@@ -37,17 +44,21 @@ Native MediaPipe on Android differs in three ways:
 
 The WebView's main thread is left with the analyzer, the overlay and React.
 
-## What the prototype does
+## What the native path does
 
 ```
 CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind the transparent WebView
-               ├─ ImageAnalysis ──► one analyzer thread
-               │  640×480 RGBA, turned upright by CameraX, newest frame only
-               │    │  Bitmap → PoseLandmarker (VIDEO mode, Lite, CPU or GPU delegate)
+               ├─ ImageAnalysis ──► one worker thread
+               │  640×480 RGBA (1280×960 for height), turned upright by CameraX, newest only
+               │    │  Bitmap → PoseLandmarker (VIDEO mode, Lite, CPU or GPU delegate);
+               │    │           no model at all for the 30 m (motion only)
                │    │  + the closer look JS asked for: a square of the same frame at 384 px
+               │    │  + the precise look JS asked for on the frame before: Full model and mask
+               │    │  + a grey copy of the frame, when JS asked for one (the marks)
+               │    │  + motion blobs, the light, and a copy into the evidence ring
                │    ▼
-               │  "frame" event: capture time, frame size, keypoints in frame pixels, the crop's
-               │  keypoints, timings, luma
+               │  "frame" event: capture time, frame size, keypoints in frame pixels, and
+               │  whatever of the above this frame carries, with timings
                │    ▼
                │  JS: lib/vision/nativePose.ts → ZoomAssist (observe → apply → plan → setZoom)
                │      → the same AthletePipeline → the same analyzer (lib/tests unchanged)
@@ -55,17 +66,20 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
 ```
 
 - `android/app/src/nativePose/java/com/athletevision/app/NativePosePlugin.java` is the plugin
-  (`NativePose`). `android/app/build.gradle` adds that folder and the CameraX and MediaPipe
-  dependencies to debug builds when `nativePose=true`. `MainActivity` registers the plugin when
-  the build includes it.
-- `lib/vision/nativePose.ts` is the JS side. It holds the switch, starts and stops the plugin,
-  maps the native clock onto `performance.now()`, and turns events into `Pose` frames.
-- `components/capture/CaptureScreen.tsx`: with the switch on, the camera and the live model come
-  from the plugin. The rest of the frame loop is unchanged.
-- The switch is a chip in the capture screen's header, shown only in builds that have the plugin
-  and only for sit-ups. It steps WebView → Native CPU → Native GPU and reopens the camera. The
-  choice is saved per phone (`athletevision.poseBackend.v1` in localStorage). The header line
-  shows the path, the delegate and the average model time.
+  (`NativePose`), with `NativeMotion.java` for the frame difference. `android/app/build.gradle`
+  adds that folder, its manifest overlay and the CameraX and MediaPipe dependencies to debug and
+  release builds when `nativePose=true`. `MainActivity` registers the plugin when the build
+  includes it.
+- `lib/vision/nativePose.ts` is the JS side. It starts and stops the plugin, maps the native
+  clock onto `performance.now()`, turns events into the frames, poses, masks and grey pictures the
+  WebView path makes, and sends the asks (precise looks, grey pictures, the ring).
+- `components/capture/CaptureScreen.tsx`: on the native path the camera and the models come from
+  the plugin. The analyzers, the overlay and the marks code are the same on both paths.
+- The switch is a chip in the capture screen's header, shown only in debug builds that have the
+  plugin. It steps Native auto (the delegate timed on this phone) → Native CPU → Native GPU →
+  WebView and reopens the camera, with the marks placed again. The choice is saved per phone (`athletevision.poseBackend.v1` in localStorage). The
+  header line shows the path, the delegate and the average model time, and the full model's time
+  on tests with precise looks.
 
 ### Choices
 
@@ -76,6 +90,28 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
   RGB natively, where the WebView decodes through its own pipeline. The prototype's
   `detectImage` call runs one picture through the native model, so the two paths can be compared
   on the same frames.
+- **The delegate.** Which one is faster depends on the phone: on the Galaxy A36 Native GPU was
+  slower and used about 400 MB more, while on the CPH1823 it was about 3× faster (see "Phones").
+  So each phone is timed once (`lib/vision/nativeDelegate.ts`, plugin method `setDelegate`):
+  - The camera opens on the CPU, or on the delegate already remembered for the phone.
+  - Between attempts, on frames with somebody in view, `DelegateProbe` times the CPU. A CPU fast
+    enough (25 ms) is kept without trying the GPU.
+  - Otherwise the plugin builds the GPU model on a second thread while the CPU goes on, with the
+    camera left as it is. It first needs 500 MB free above the phone's low-memory line, and 300 MB
+    left once the model is built; low-RAM phones are refused.
+  - Before the GPU is used, its landmarks are checked against the CPU's on three frames the CPU
+    saw (kept 0.3 s apart): each frame goes through the CPU, the GPU, and the CPU again moved by
+    one pixel. The GPU has to land as close to the CPU as the CPU lands to itself after that shift
+    (or within 2 px at 640) on most of the frames. Otherwise it is refused as a mismatch.
+  - The GPU is then timed the same way and kept only if it is at least 15% faster; a tie stays on
+    the CPU, which costs less memory.
+  - Nothing is timed and the model is not moved during an attempt; a GPU still being built is
+    called off.
+  - The answer is remembered (`athletevision.nativeDelegate.v1`) for the phone's system build and
+    the app version, so a system update (new GPU driver) or an app update times it again. A GPU
+    try that never ends cleanly (the app closed, or the camera stalled) counts, and after two the
+    GPU is left alone. The full model for precise looks always runs on the CPU.
+  - Debug builds say the answer and why ("Native GPU: GPU 48 ms, CPU 140 ms.").
 - **VIDEO mode on the analyzer thread, not LIVE_STREAM.** Both run the same graph with tracking
   between frames, so accuracy is the same. VIDEO mode returns synchronously, which gives an exact
   time per frame. CameraX's "keep only the latest" setting drops frames while the model is busy,
@@ -115,26 +151,61 @@ CameraX 1.4.2 ─┬─ Preview ────────► TextureView, behind 
   (`releasePoseEngines`). The WebView path keeps them for the next test, and each is its own WASM
   heap. On the emulator's 3 GB, those idle engines plus the native models got the app killed
   before this was added. Numbers are under "Measurements".
-- **No fallback between delegates.** If Native GPU fails to load, the camera does not quietly
-  run Native CPU. The error card says why and keeps the switch, so a measurement never shows one
-  delegate under another's name. The card's title still reads "Camera unavailable".
+- **Precise looks run on the next frame.** On the WebView path the analyzer's `needsPrecise()`
+  is answered on the same frame, on the page's thread. Natively JS asks (`precise`), and the
+  plugin runs the look on the next frame it analyses, with the same crop rule, the same 512 px
+  model input, the person nearest the tracked athlete (the same hip-or-shoulder centre), that
+  person's mask (8-bit, about 1/255 coarser than the WebView's floats) and the grey patch at full
+  resolution. The result comes with that frame, so the analyzer reads it with that frame's poses
+  and time. Only one look is on its way at a time, and looks keep to the plan's `preciseShare` of
+  the time, as on the WebView path. A look that throws makes the plugin build the full model
+  again.
+- **Grey pictures on request.** The marks that follow the phone (`lib/vision/anchor.ts`) compare
+  a grey copy of the frame at 640 px with the patches saved at each tap. Copying every frame
+  across the bridge would cost the page time, so `MarkKeeper.wantsPicture()` says when a look is
+  due, JS asks (`askGrey`), and the next frame carries the copy, drawn with the same bilinear
+  filter and weights as the canvas. A tap waits for the next picture to save its patch, and the
+  start of an attempt waits for a picture taken after the phone came to rest.
+- **Evidence ring.** The plugin keeps the plan's number of frames at 640 px (16-bit colour, about
+  25 MB for 40), only during an attempt (`setRing`), and encodes the one `keyFrame()` asks for.
+- **Loupe.** Marking magnifies the analysis frame, which is what the marks are placed on: the
+  plugin crops the newest frame around the finger (`snapshot` with a frame rectangle).
+- **Height reads 1280 px frames**, as the WebView path asks for 1280 px (the plan's
+  `cameraLongSide`). The precise look still gets the athlete at 512 px, and the head's grey patch
+  comes at full resolution.
+- **30 m has no pose model.** The frames still come, for the motion and the light.
+- **Front camera.** The native path runs the rear camera only. Flipping to the front camera
+  moves the screen to the WebView path.
 
-## Code that reads pixels in JS today
+### Falling back
+
+The capture screen moves to the WebView path by itself when the native one fails: when the model
+does not load (and then for the rest of the app's run), when the camera does not open, and when no
+frame has arrived for 4 s while the app is in front (and then for the rest of the run). A
+refused camera permission is shown, as on the WebView path. The marks are placed again after the
+move, because the two cameras' frames need not cover the same view. Debug builds also say why.
+If the GPU delegate does not load (Native GPU, chosen with the debug switch), the screen moves to
+Native CPU instead and keeps that choice; debug builds say why. On Native auto, a GPU remembered
+for the phone that no longer loads is replaced by the CPU, remembered from then on. The header always names the
+delegate in use, so a measurement never shows one delegate under another's name.
+
+## Code that reads pixels in JS
 
 The camera belongs to the native side on this path, so the `<video>` has no frames. Each reader
-moves to native or stays on the WebView path:
+has a native counterpart, or stays on the WebView path:
 
-| Reader | Used by | Decision |
+| Reader | Used by | Native path |
 |---|---|---|
-| Live model input (`liveSource`) | every pose test | **Native** (done) |
-| `meanLuma` (light chip) | every test | **Native** (done): 32×24 samples of each analysis frame, sent with the frame |
-| Last-frame evidence still (`renderKeyFrame` without a ring) | sit-ups | **Native** (done): `snapshot()` returns the newest frame as a JPEG |
-| `ZoomAssist` crops (closer look for a lying athlete) | sit-ups | **Native** (done): JS plans the square, and the plugin runs it on the frame it is analysing (see "Choices") |
-| MP4 clip (`startClip`, MediaRecorder) | every test with clip saving on | **Native** (done): CameraX `VideoCapture` (see "Choices"). Still to check: that Preview, ImageAnalysis and VideoCapture bind together on a LEGACY camera |
-| `MotionSensor` (frame differencing) | sprint, medicine ball | **Native, written, not wired:** `NativeMotion.java` mirrors `motion.ts` and sends blobs with each frame. Not tested; sit-ups does not use it |
-| Key-frame ring | tests with `keyFrames` | **Native, written, not wired:** the plugin keeps a ring of 640 px frames, and `keyFrame()` returns the one nearest a time. Sit-ups keeps no ring |
-| Calibration loupe | every test with marks | **Native, written, not wired:** `snapshot()` with a view rectangle returns that part of the preview (`TextureView.getBitmap()`). Sit-ups has no marks |
-| Precise looks (`preciseLook`, `greyPatch`) | height, sit & reach, broad jump | **Native, written, not wired:** `precise()` runs Full plus the person mask on a crop, and returns the pose, an 8-bit mask and the grey patch. Not tested |
+| Live model input (`liveSource`) | every pose test | The plugin's live model |
+| `meanLuma` (light chip) | every test | 32×24 samples of each analysis frame, sent with the frame |
+| Last-frame evidence still (`renderKeyFrame` without a ring) | every test | `snapshot()` returns the newest frame as a JPEG |
+| `ZoomAssist` crops (closer look for a lying athlete) | sit-ups | JS plans the square, and the plugin runs it on the frame it is analysing (see "Choices") |
+| MP4 clip (`startClip`, MediaRecorder) | every test with clip saving on | CameraX `VideoCapture` (see "Choices"). Still to check: that Preview, ImageAnalysis and VideoCapture bind together on a LEGACY camera |
+| `MotionSensor` (frame differencing) | 30 m, medicine ball | `NativeMotion.java`: the same grid, threshold, majority pass and blobs, with the grid drawn bilinearly as the canvas draws it. Up to 64 blobs, largest first |
+| Key-frame ring | tests with `keyFrames` | The plugin's ring (`setRing`, `keyFrame()`) |
+| Calibration loupe | every test with marks | `snapshot()` with a frame rectangle |
+| `greyFrame` (marks that follow the phone) | every test with marks | `askGrey()`: the next frame carries it |
+| Precise looks (`preciseLook`, `greyPatch`) | height, sit & reach, broad jump | `precise()`: the next frame carries the pose, an 8-bit mask and the grey patch |
 | Uploaded-video analysis | file mode | **Stays on the WebView path.** It needs the WASM build, so that ships either way |
 
 ## APK size per ABI
@@ -160,6 +231,12 @@ Today's APK is 21.6 MB.
 - Per-ABI split APKs come to about 40 MB for arm64 and 36 MB for armv7. Judges would have to
   pick the right one.
 - The debug build also keeps x86_64 for the emulator.
+
+**As built (12 Nov):** release builds keep arm64-v8a and armeabi-v7a, with `useLegacyPackaging`
+(set in `android/app/build.gradle` for both build types). The release APK is 41.2 MB, up from
+25.5 MB without the plugin: the libraries take 13.3 MB compressed (27.1 MB unpacked), and most
+of the other 2.4 MB is Java code. Stored uncompressed it would be about 55 MB. The debug build
+with three ABIs is 53.5 MB.
 
 ## iOS parity
 
@@ -214,25 +291,21 @@ socket. This is untested.
 ## Risk before the submission
 
 - **Crashes.** A JS error fails one attempt, but a crash in native camera code closes the app.
-  That is why the native path is off by default, sits behind the switch, covers one test, and is
-  in debug builds only.
+  The fallback covers a model that does not load, a camera that does not open and a camera that
+  stops sending frames, not a crash. Only a full test session on two or three phones shows
+  whether the native path is safe to ship.
 - **Build.** The native path adds about 39 MB of first-time downloads (23 artifacts from Google
-  Maven and Maven Central) and about 30 MB to the APK once it ships in release builds.
-- **Camera ownership.** Permission, background and resume, rotation and the front camera now run
-  through CameraX. The prototype supports the rear camera only.
+  Maven and Maven Central, cached on the build machine) and 15.7 MB to the release APK.
+- **Camera ownership.** Permission, background and resume, and rotation run through CameraX. The
+  native path supports the rear camera only; the front camera opens on the WebView path.
 - **Budget-phone camera quirks.** LEGACY HALs, odd YUV strides and timestamp sources. CameraX's
   quirk database covers many of these, and the plugin reads the timestamp source from the frames.
 - **Network.** MediaPipe's usage logging is blocked, not removed (see "Network"). A future
   MediaPipe version could log to another host. Check again on every upgrade.
-- **Routing.** In the session flow, sit-ups still open `Recorder`, not `CaptureScreen` (see
-  "Status").
-- **Merge.** The CaptureScreen changes are kept small and grouped, because `new_reps_logic(yaseen)`
-  also edits that file.
-- **Recommendation.** Ship the WebView path as it is for the submission. On a mid-range phone
-  native gives a smooth screen and 1.8× on the ready screen, but only 1.2× in a recorded attempt.
-  Move native into release builds only if a budget phone shows at least 2×, and only after it
-  survives a full test session on two or three phones. In that case, use Native CPU only, and
-  filter ABIs to arm64-v8a and armeabi-v7a.
+- **The bar set on 11 Nov.** Native was to move into release builds only if a budget phone
+  showed at least 2×, and only after it survived a full test session on two or three phones, with
+  Native CPU only and the two ARM ABIs. The budget Galaxy A17 5G showed 2.7–3.7× (sit-ups), and
+  release builds now use Native CPU and those ABIs. The full test sessions are still to run.
 
 ## Measurements
 
@@ -285,8 +358,8 @@ WebView run, Native GPU 1100–1150 MB.
 Capacitor's `loggingBehavior` is not set in `capacitor.config.ts`, so it defaults to `"debug"`.
 Debug builds then echo every plugin result into the WebView console, and from there into logcat
 (`Capacitor/Console`). On the native path that is each frame's keypoint JSON, twice per frame,
-on the main thread. The WebView path sends no per-frame events. Release builds don't log, but the
-native path exists only in debug builds for now. Before timing it, turn the echo off in DevTools
+on the main thread. The WebView path sends no per-frame events. Release builds don't log. Before
+timing a debug build, turn the echo off in DevTools
 with `Capacitor.isLoggingEnabled = false`. Or set `loggingBehavior: "none"` in the config, which
 also silences console output in logcat for the whole app. On the Galaxy A36 the echo made no
 measurable difference: 77.5 ms on the ready screen with it on, about 80 ms with it off, and the
@@ -302,8 +375,10 @@ How to measure:
 3. Open the camera with an athlete lying in view. Read the header (path, delegate, average model
    ms) and the fps chip on the ready screen. From there on the model runs at the camera rate. On
    the native path, `adb logcat -s AVNativePose` also prints fps and ms every two seconds.
-4. Step the chip: WebView, then Native CPU, then Native GPU. The WebView path picks its own
-   delegate by timing, and the header names it.
+4. Step the chip: Native auto, Native CPU, Native GPU, then WebView. Native auto and the WebView
+   path pick their delegate by timing, and the header names it. To time a phone again, clear
+   `athletevision.nativeDelegate.v1` from localStorage; `adb logcat -s AVNativePose` prints the
+   GPU check ("GPU check: 3 of 3 frames agree, …").
 5. Run one full attempt on each path, and check the clip's sound and frame rate. The app cache
    holds the last native clip: find its name with `adb shell run-as com.athletevision.app ls cache`,
    then copy it off with `adb exec-out run-as com.athletevision.app cat cache/<name> > clip.mp4`.
@@ -400,6 +475,83 @@ Eight of the nine frames agree to under 0.06 px. On the ninth (8402078 at 7.5 s)
 ankle differs, by 3.5 px, with visibility 0.94 on both paths. Each path repeats itself exactly from
 pass to pass, so the difference is stable rather than noise. It did not occur on the emulator, and
 its cause was not found. In sit-ups the ankle feeds only the "Knees bent" check, not the rep count.
+
+**OPPO CPH1823, 12 Nov.** An older phone: MediaTek Helio P60 (4× Cortex-A73 + 4× Cortex-A53,
+2.0 GHz), Mali-G72 MP3, 6 GB, Android 10, WebView 157. Battery Saver was on, as a coach's phone
+may well be. It capped the cores' top speed, at times the fast ones to 910 MHz of 1989. The user
+chose to measure it that way. Nobody was being tested; at times a person was in view. Times are
+the model's, per frame, on the setup and ready screens (10 runs a second at most while setting
+up), read from the plugin's frame events and the header.
+
+| Test | Path | Delegate | Frame | Model ms | fps |
+|---|---|---|---|---|---|
+| Height | Native | CPU | 960×1280 | 141–154 | 5–7 |
+| Height | WebView | GPU | 1280×960 | 258–286 | |
+| Vertical jump | Native | CPU | 480×640 | 149–160 | 6 |
+| Vertical jump | Native | GPU | 480×640 | 39–52 | 10 (the cap) |
+| Vertical jump | WebView | GPU | 480×640 | 141–156 | |
+| Sit and reach | Native | CPU | 640×480 | 135–157 | 6–7 |
+| Broad jump | Native | CPU | 640×480 | 141–161 | 6–7 |
+| Medicine ball | Native | CPU | 640×480 | 143–149 | 6–7 |
+| 30 m | Native | no model | 640×480 | none (8–9 ms of frame work) | 10 (the cap), 17–28 once ready |
+| 4×10 m | Native | CPU | 640×480 | 144–185 | 5–7 |
+| Sit-ups | Native | CPU | 640×480 | 239 | 4 |
+
+- **Native GPU is the fast path on this phone,** about 3× Native CPU. On the Galaxy A36 it was
+  the other way round. Both paths now time their delegates on each phone and keep the faster (see
+  "The delegate" under "Choices"). On the SM-A176W (3.4 GB, about 285 MB free with the app
+  open, the app itself about 490 MB) the native timing asked for the GPU and the plugin refused it
+  for memory before building anything; the CPU went on at 66–120 ms. The GPU branch (build, check,
+  swap, timing) still has to be seen on a phone with more room, such as this one.
+- **Sit-ups was the slowest,** at about 4 fps on Native CPU. With nobody on the mat, the closer
+  look searched a square of the frame on every other frame, on top of the full frame (142 ms).
+  With an athlete it follows a crop instead and runs the full frame on every third frame only;
+  that was not measured here.
+- **The camera service takes two cores.** `camerahalserver` used 197–212% CPU with the camera
+  open, on both paths: a 1600×1200 preview and the 640×480 analysis stream at 30 fps on the native
+  path. The app's model threads used about 190% next to it.
+- **No camera open, one picture at a time** (IMAGE mode, CPU): Lite 362–416 ms native against
+  730–950 ms in WASM, Full 479–831 ms against 933–1805 ms. Native CPU is about twice as fast per
+  picture, but on live frames that lead was gone.
+- **Height on the WebView path** ended with 1280×960 frames on an upright phone here: the picture
+  is upright but a wide band of it, about 56% of the upright view's height. `raiseResolution` in
+  `lib/vision/frames.ts` is meant to keep the frame turned as it was and to fall back to the old
+  size otherwise; on this WebView it did neither. That is the case its comment describes on the
+  SM-A176W, where the heels could drop out of view. The native path gives the whole upright
+  picture at 960×1280, so this matters only after a fallback.
+
+Same pictures through both paths, on lossless PNGs so that both decode identical pixels (seven
+frames from the public height, sit and reach, vertical jump and shuttle clips, 640×360 except one
+at 1280×720; mean and largest gap in px, the largest over points both sides see with
+visibility above 0.5):
+
+| Comparison | Lite mean | Lite largest | Full mean | Full largest |
+|---|---|---|---|---|
+| Phone WebView against desktop Chromium (same WASM) | 0.00–0.03 | 0.10 | 0.00–0.01 | 0.03 |
+| Phone native against phone WebView | 0.03–5.9 | 0.11–12.2 | 0.01–4.6 | 0.04–18.4 |
+| WebView against itself, picture moved 1 px | 0.75–12.1 | 3.1–26.3 | 0.75–6.9 | 3.2–19.3 |
+
+- The WebView's WASM gives the same landmarks on this phone as on a desktop, so the phone's
+  Mali GPU (which prepares the picture on the WebView path) changes nothing.
+- Native and WebView differ by more here than on the sit-up frames above: up to a few pixels on
+  average, mostly at knees, heels and feet. But moving the same picture by one pixel moves the
+  WebView's own landmarks by as much or more. The gap is the model's own frame-to-frame noise
+  meeting two slightly different picture preparations, not a less accurate path. Live video
+  changes far more than one pixel between frames, which the analyzers' filters and the precise
+  looks already deal with.
+- With JPEG pictures the gaps were similar (the two decoders differ slightly as well).
+
+Also checked on this phone: the native camera opens on all eight filmed tests; the marks are
+placed with the loupe showing the native frame; grey pictures for the marks come back (480×640
+upright, 640×480 sideways); Start becomes available on each test with marks. The sideways tests
+needed the phone's auto-rotate on: with rotation locked the screen stayed upright, so those tests
+kept asking for the phone to be turned even when it was. Since then the app turns its screen
+with the phone while a filmed test is open, whatever the rotation lock says (`followPhone` in
+the `Station` plugin, see `TECHNICAL_DOCUMENTATION.md`). Stopping the native camera behind the
+screen's back moved the screen to the WebView path in 4.5 s, and setup carried on there. Over the
+whole session the app opened no
+network socket at all (`/proc/net/tcp*` and `udp*` by the app's uid, read every second), and
+logcat showed MediaPipe's usage events dropped ("Transport backend 'cct' is not registered").
 
 On the emulator, Native GPU fails to load ("OpenGL ES 3.1 or above is required"), because its
 GPU is SwiftShader. Its clips run at about 5 fps, with AMR-NB sound from its camcorder profile.

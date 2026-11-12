@@ -7,9 +7,14 @@ import { poseBox } from "@/lib/vision/filters";
 import type { FrameTick } from "@/lib/vision/frames";
 import { screenAngle, watchOrientation } from "@/lib/vision/sensors";
 import type { Pose, Vec } from "@/lib/vision/types";
-import { greyFrame } from "./precise";
 
 export type SavedMarks = "ok" | "changed" | "unknown";
+
+/**
+ * The picture for a look, in grey at work size: read from the <video> on the WebView path, or the
+ * copy the native camera sent with this frame (null on frames that carry none).
+ */
+export type GreyGrab = () => GreyFrame | null;
 
 export interface Follow {
   /** The marks moved and have come to rest: the calibration to use from now on. */
@@ -95,12 +100,14 @@ export class MarkKeeper {
   }
 
   /**
-   * A tap placed a point: remembers what the picture looks like there and how the phone is held.
-   * Outside the frame callback the picture read is the one on screen now, which on a slow phone is
-   * newer than the last frame the model finished, so it is paired with the latest sensor reading.
+   * A tap placed a point: remembers what the picture looks like there and how the phone is held
+   * at `at`, the time of that picture. On the WebView path the picture is the <video> read outside
+   * the frame callback, the one on screen now: on a slow phone it is newer than the last frame
+   * the model finished, so it goes with the latest sensor reading. The native path sends the first
+   * picture taken after the tap, with its capture time.
    */
-  tap(key: string, point: Vec, video: HTMLVideoElement, tick: FrameTick): void {
-    this.tracker?.add(key, "mark", point, this.poseAt(performance.now()), greyFrame(video, tick.width, tick.height));
+  tap(key: string, point: Vec, frame: GreyFrame | null, at: number): void {
+    this.tracker?.add(key, "mark", point, this.poseAt(at), frame);
     this.candidate = null;
   }
 
@@ -128,15 +135,28 @@ export class MarkKeeper {
     return calibrationAt(cal, (key) => tracker.where(key, pose));
   }
 
+  /**
+   * True when a look at the picture is due now. The native camera sends a grey picture only when
+   * asked, so the capture screen asks for one when this says so.
+   */
+  wantsPicture(now: number): boolean {
+    const tracker = this.tracker;
+    if (!tracker) return false;
+    if (this.armed) return now >= this.nextGuardLook;
+    if (now < this.nextLook || (!tracker.count && !this.checking)) return false;
+    return this.settled(now);
+  }
+
   /** On the setup screens: once the phone has stopped moving, checks the marks against the picture. */
-  follow(video: HTMLVideoElement, tick: FrameTick, cal: Calibration, people: Pose[], addScene: boolean, now: number): Follow | null {
+  follow(grab: GreyGrab, tick: FrameTick, cal: Calibration, people: Pose[], addScene: boolean, now: number): Follow | null {
     const tracker = this.tracker;
     if (!tracker || this.armed || now < this.nextLook) return null;
     if (!tracker.count && !this.checking) return null;
     if (!this.settled(now)) return null;
-    this.nextLook = now + ANCHOR.relockEveryMs;
-    const frame = greyFrame(video, tick.width, tick.height);
+    // No picture with this frame (the native path between asks): the look waits for one.
+    const frame = grab();
     if (!frame) return null;
+    this.nextLook = now + ANCHOR.relockEveryMs;
     if (this.checking) return this.checkSaved(tracker, frame, cal);
     const pose = this.poseAt(tick.t);
     const look = tracker.relock(frame, pose);
@@ -179,14 +199,15 @@ export class MarkKeeper {
     return calibrationShift(cal, now) > commitLimit(frame) ? now : null;
   }
 
-  /** Just before an attempt: the marks exactly where the picture shows them. Null: they have not moved. */
-  refresh(video: HTMLVideoElement, tick: FrameTick, cal: Calibration): Calibration | null {
+  /**
+   * Just before an attempt: the marks exactly where the picture shows them, with the sensors at
+   * `at`, the picture's time (see tap). Null: they have not moved.
+   */
+  refresh(frame: GreyFrame | null, at: number, cal: Calibration): Calibration | null {
     const tracker = this.tracker;
     if (!tracker?.count || this.checking) return null;
-    const frame = greyFrame(video, tick.width, tick.height);
     if (!frame) return null;
-    // The picture on screen now, with the sensors now (see tap).
-    tracker.relock(frame, this.poseAt(performance.now()));
+    tracker.relock(frame, this.poseAt(at));
     this.candidate = null;
     return this.movedMarks(tracker, cal, frame);
   }
@@ -208,15 +229,19 @@ export class MarkKeeper {
     this.armed = false;
   }
 
-  /** During an attempt: true once the sensors or the picture show that the phone has moved. */
-  moved(video: HTMLVideoElement, tick: FrameTick, now: number): boolean {
+  /**
+   * During an attempt: true once the sensors or the picture show that the phone has moved. The
+   * sensors are checked on every frame, the picture twice a second on frames that carry one.
+   */
+  moved(grab: GreyGrab, tick: FrameTick, now: number): boolean {
     if (!this.armed) return false;
     const q = this.sensors ? this.track.at(tick.t) : null;
     if (this.guard.sensor(tick.t, q)) return true;
     if (now < this.nextGuardLook || !this.tracker) return false;
+    const frame = grab();
+    if (!frame) return false;
     this.nextGuardLook = now + ANCHOR.guardEveryMs;
-    const frame = greyFrame(video, tick.width, tick.height);
-    return !!frame && this.guard.picture(this.tracker.stillCheck(frame), q);
+    return this.guard.picture(this.tracker.stillCheck(frame), q);
   }
 
   /** The marks with what it takes to find them again next time. */

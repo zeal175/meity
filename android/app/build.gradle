@@ -6,8 +6,9 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
-// Native pose prototype (docs/native-pose.md): CameraX + MediaPipe in src/nativePose, debug builds
-// only, when gradle.properties (or -PnativePose=true) turns it on. Release builds never include it.
+// Native pose path (docs/native-pose.md): CameraX + MediaPipe in src/nativePose, in debug and
+// release builds when gradle.properties (or -PnativePose=true) turns it on. Without it the app
+// runs every camera test in the WebView, as before.
 def nativePose = (findProperty('nativePose') ?: 'false').toString().toBoolean()
 
 android {
@@ -37,10 +38,15 @@ android {
         }
     }
     sourceSets {
-        debug {
-            if (nativePose) {
+        if (nativePose) {
+            // The manifest overlay blocks MediaPipe's usage-log uploads (see the comments in it).
+            debug {
                 java.srcDirs += 'src/nativePose/java'
-                // Blocks MediaPipe's usage-log uploads (see the comments in that manifest).
+                res.srcDirs += 'src/nativePose/res'
+                manifest.srcFile 'src/nativePose/AndroidManifest.xml'
+            }
+            release {
+                java.srcDirs += 'src/nativePose/java'
                 res.srcDirs += 'src/nativePose/res'
                 manifest.srcFile 'src/nativePose/AndroidManifest.xml'
             }
@@ -60,6 +66,22 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
+            }
+            if (nativePose) {
+                // Phones only: 64-bit ARM, and 32-bit ARM for budget phones that run a 32-bit system.
+                ndk {
+                    abiFilters 'arm64-v8a', 'armeabi-v7a'
+                }
+            }
+        }
+    }
+    if (nativePose) {
+        // MediaPipe's libraries are stored compressed: in the release APK they take 13 MB instead
+        // of 27 (41 MB in all, measured 12 Nov 2026), which matters for an APK sent around by
+        // hand. The phone unpacks them once, at install.
+        packaging {
+            jniLibs {
+                useLegacyPackaging = true
             }
         }
     }
@@ -87,11 +109,11 @@ dependencies {
         // No camera-view: the plugin draws the preview on its own TextureView. camera-video records
         // the attempt clip when the capture screen asks for one.
         def cameraxVersion = '1.4.2'
-        debugImplementation "androidx.camera:camera-core:$cameraxVersion"
-        debugImplementation "androidx.camera:camera-camera2:$cameraxVersion"
-        debugImplementation "androidx.camera:camera-lifecycle:$cameraxVersion"
-        debugImplementation "androidx.camera:camera-video:$cameraxVersion"
-        debugImplementation('com.google.mediapipe:tasks-vision:1.2.2') {
+        implementation "androidx.camera:camera-core:$cameraxVersion"
+        implementation "androidx.camera:camera-camera2:$cameraxVersion"
+        implementation "androidx.camera:camera-lifecycle:$cameraxVersion"
+        implementation "androidx.camera:camera-video:$cameraxVersion"
+        implementation('com.google.mediapipe:tasks-vision:1.2.2') {
             exclude group: 'com.google.ai.edge.litertlm'
             // guava's compile-time annotations (CLASS retention): nothing reads them at run time.
             exclude group: 'com.google.errorprone', module: 'error_prone_annotations'

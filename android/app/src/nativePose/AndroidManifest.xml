@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Debug builds with the native pose plugin (nativePose=true). MediaPipe Tasks 1.2.2 has usage
+  Builds with the native pose plugin (nativePose=true), debug and release. MediaPipe Tasks 1.2.2 has usage
   logging built in and no switch for it (docs/native-pose.md, "Network"):
 
   - Java path: TasksStatsProtoLogger sends events through Google's datatransport. Removing the

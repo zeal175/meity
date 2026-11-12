@@ -77,16 +77,25 @@ and there is no server. Routes take query parameters so the export stays static:
 What the app does about it:
 
 - `lib/vision/speed.ts` times both delegates on live frames once per phone and keeps the faster.
+- On the native Android path, `lib/vision/nativeDelegate.ts` does the same for the plugin's CPU and
+  GPU, between attempts. The GPU is used only after its landmarks match the CPU's on the phone's
+  own frames, with enough free memory, and only when clearly faster; a tie stays on the CPU.
+  The answer is kept per system build and app version (`docs/native-pose.md`, "The delegate").
 - On the setup and marking screens the model runs at most once per two of its own frame times
   (`IDLE_PACE` in `CaptureScreen`), so the page keeps time for the sensors, the marks and taps.
   While the phone's delegates are still being timed and somebody is in view (the only frames the
-  timing counts), it runs back to back, as in an attempt, so the delegate kept is the faster one
-  under attempt load.
+  timing counts), only the cap of ten runs a second applies, so a slow phone runs the model back
+  to back, as in an attempt, and the delegate kept is the faster one under attempt load.
 - The page-wide film grain and the backdrop blurs are off while the camera screen is open: both
   were redrawn on every camera frame.
 - Key frames for the evidence still are copied only during an attempt.
-- The native path in [docs/native-pose.md](./docs/native-pose.md) ran the model 2.7–3.7× faster
-  on the same phone. It is a debug-only prototype for sit-ups.
+- On Android every filmed test now runs on the native path by default
+  ([docs/native-pose.md](./docs/native-pose.md)): CameraX and the same MediaPipe release in a
+  Capacitor plugin, on several CPU cores, off the page's thread. It ran the model 2.7–3.7× faster
+  on the same phone (sit-ups). If it fails on a phone, the capture screen moves to the WebView
+  path by itself. iPhones, the web and uploaded videos stay on the WebView path. On an older OPPO
+  CPH1823 all eight filmed tests opened natively, and the seven with marks reached Start.
+  Whole attempts of the other seven tests, and a live athlete, are still to be checked natively.
 
 `TEST_BATTERY_STATUS.md` gives each test's method and its synthetic check results.
 
@@ -227,6 +236,20 @@ What the app does about it:
       enter keys to the page as a `captureKey` event instead of changing the volume.
     - `deviceHealth()`: battery level and charging state, and the thermal status from
       `PowerManager` on Android 10 and later.
+    - `followPhone({ on })`: while on, the activity asks for `SCREEN_ORIENTATION_SENSOR`, so the
+      screen turns with the phone even when the phone's rotation lock is on; off, it goes back
+      to what the activity asked for before. `holdScreenFollowsPhone()` in `lib/native.ts` turns
+      it on while a filmed test is open (the camera, its review and back) and off 0.6 s after
+      the last hold ends, so the camera handing over to the review does not turn the screen back
+      and forth. Without it, a sideways test on a locked phone kept asking for the phone to be
+      turned. Where the app cannot turn the screen (iPhones, browsers, older builds), the capture
+      screen compares the phone's tilt with the screen and, after 1.5 s of a phone held the
+      test's way, says that the rotation lock is on.
+- **The `NativePose` plugin (Android).** The camera and the pose models for the camera tests:
+  `android/app/src/nativePose/`, built in when `nativePose=true` (the default here), registered by
+  `MainActivity` when present. JS side: `lib/vision/nativePose.ts`. Its manifest overlay and
+  network security config keep MediaPipe's usage logging from leaving the phone. Design, choices
+  and measurements: [docs/native-pose.md](./docs/native-pose.md).
 - **Android permissions.** `CAMERA`, `RECORD_AUDIO` with `MODIFY_AUDIO_SETTINGS` (spoken
   announcement), fine and coarse location (geo-tag and GPS run), and `VIBRATE`. Each hardware
   feature is optional. The WebView asks for the runtime permissions when the page first uses the

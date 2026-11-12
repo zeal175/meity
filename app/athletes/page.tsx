@@ -2,20 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import {
-  EmptyMark,
-  IconAthletes,
-  IconChevron,
-  IconClock,
-  IconPlus,
-  IconQueue,
-  IconShield,
-} from "@/components/Icons";
-import { Screen, ThemeSwitch } from "@/components/Screen";
-import { ageGroup, ageGroupLabel, ageYears, getProtocol } from "@/lib/domain";
+import { ConsentRequest } from "@/components/ConsentRequest";
+import { EmptyMark, IconChevron, IconKey, IconPlus, IconSearch } from "@/components/Icons";
+import { HubTop, Screen } from "@/components/Screen";
+import { useToast } from "@/components/Toast";
+import { approveConsent } from "@/lib/actions";
+import { ageYears, getProtocol } from "@/lib/domain";
 import { useT } from "@/lib/i18n";
-import { nextTest, resultIndex } from "@/lib/norms";
-import { isCoach, selfAthlete, scopedAssessments } from "@/lib/role";
+import { BATTERY, nextTest, resultIndex } from "@/lib/norms";
+import { isCoach, selfAthlete } from "@/lib/role";
 import { loadSample } from "@/lib/sample";
 import { athleteSummary, canCapture, consentFor } from "@/lib/select";
 import { useStore } from "@/lib/store";
@@ -25,17 +20,14 @@ export default function AthletesPage() {
   const t = useT();
 
   useEffect(() => {
-    const coach = isCoach(db?.session);
-    document.title = `${coach ? t("Athletes") : t("Your record")} · ${t("AthleteVision")}`;
-  }, [db?.session, t]);
+    document.title = `${db?.session?.name || t("Athletes")} · ${t("AthleteVision")}`;
+  }, [db?.session?.name, t]);
 
   return (
     <Screen>
       {db?.session ? (
         isCoach(db.session) ? (
-          <CoachAthleteList
-            onSample={() => commit((current) => loadSample(current, current.session?.name || "Coach"))}
-          />
+          <CoachAthleteList onSample={() => commit((current) => loadSample(current, current.session?.name || "Coach"))} />
         ) : (
           <AthleteHome />
         )
@@ -44,176 +36,115 @@ export default function AthletesPage() {
   );
 }
 
-/** Self-serve athlete path: one profile, next test, own activity — no class queue or demo. */
+/** The athlete's own home: their name, then the one thing to do next. */
 function AthleteHome() {
   const { db } = useStore();
   const t = useT();
   const index = useMemo(() => (db ? resultIndex(db) : null), [db]);
-  if (!db || !index) return null;
+  if (!db?.session || !index) return null;
 
   const me = selfAthlete(db);
-  const myAssessments = scopedAssessments(db);
+  const allowed = me ? canCapture(consentFor(db, me.id)) : false;
   const next = me ? nextTest(index, me.id) : null;
   const nextProtocol = next ? getProtocol(next) : undefined;
-  const allowed = me ? canCapture(consentFor(db, me.id)) : false;
+  const done = me ? (index.get(me.id)?.size ?? 0) : 0;
+  const profileHref = me ? `/athletes/detail?id=${encodeURIComponent(me.id)}` : "/athletes/new";
 
   return (
     <>
-      <section className="hero">
-        <div className="hero-top">
-          <div>
-            <p className="hero-kicker">{db.session?.organisation}</p>
-            <h1 className="hero-title">{t("Your record")}</h1>
+      <section className="hero hero-compact">
+        <HubTop />
+        <p className="hero-kicker">{db.session.organisation}</p>
+        <h1 className="hero-title">{me?.name ?? db.session.name}</h1>
+        {me ? (
+          <p className="hero-meta">
+            {t("{n} yrs", { n: ageYears(me.dob) })} · {me.sex === "female" ? t("Female") : t("Male")} ·{" "}
+            <span className={allowed ? "hero-status is-good" : "hero-status"}>{allowed ? t("Approved for tests") : t("Not approved yet")}</span>
+          </p>
+        ) : null}
+        {me && allowed ? (
+          <div className="hero-grid">
+            <Link
+              className="hero-tile"
+              href={
+                nextProtocol
+                  ? `/assess/session?athleteId=${encodeURIComponent(me.id)}&testCode=${encodeURIComponent(nextProtocol.code)}`
+                  : `/assess?athleteId=${encodeURIComponent(me.id)}`
+              }
+            >
+              <span className="hero-tile-icon">
+                <IconPlus />
+              </span>
+              <strong>{nextProtocol ? t("Next test: {name}", { name: t(nextProtocol.name) }) : t("Choose a test")}</strong>
+            </Link>
+            <Link className="hero-tile" href={profileHref}>
+              <span className="hero-tile-icon">
+                <IconChevron />
+              </span>
+              <strong>{t("Results and profile")}</strong>
+              <span className="hero-tag">{t("{n} of {total}", { n: done, total: BATTERY.length })}</span>
+            </Link>
           </div>
-          <div className="hero-tools">
-            <ThemeSwitch />
-          </div>
-        </div>
-        <p className="hero-lede">
-          {me
-            ? t("Your profile and results stay on this device. Start a test when consent is on.")
-            : t("Create your profile, then record a test. Results stay on this device.")}
-        </p>
-        <div className="hero-grid">
-          {me ? (
-            <>
-              <Link className="hero-tile" href={`/athletes/detail?id=${encodeURIComponent(me.id)}`}>
-                <span className="hero-tile-icon">
-                  <IconAthletes />
-                </span>
-                <strong>{t("My profile")}</strong>
-              </Link>
-              {allowed && nextProtocol ? (
-                <Link
-                  className="hero-tile"
-                  href={`/assess/session?athleteId=${encodeURIComponent(me.id)}&testCode=${encodeURIComponent(nextProtocol.code)}`}
-                >
-                  <span className="hero-tile-icon">
-                    <IconPlus />
-                  </span>
-                  <strong>{t("Next test")}</strong>
-                  <span className="hero-tag">{t(nextProtocol.name)}</span>
-                </Link>
-              ) : (
-                <Link
-                  className="hero-tile"
-                  href={
-                    allowed
-                      ? `/assess?athleteId=${encodeURIComponent(me.id)}`
-                      : `/athletes/detail?id=${encodeURIComponent(me.id)}`
-                  }
-                >
-                  <span className="hero-tile-icon">
-                    <IconPlus />
-                  </span>
-                  <strong>{allowed ? t("Choose a test") : t("Consent needed")}</strong>
-                </Link>
-              )}
-              <Link className="hero-tile" href="/queue">
-                <span className="hero-tile-icon">
-                  <IconQueue />
-                </span>
-                <strong>{t("My activity")}</strong>
-                {myAssessments.length > 0 ? <span className="hero-tag">{myAssessments.length}</span> : null}
-              </Link>
-              <Link className="hero-tile" href="/privacy">
-                <span className="hero-tile-icon">
-                  <IconShield />
-                </span>
-                <strong>{t("Settings")}</strong>
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link className="hero-tile" href="/athletes/new">
-                <span className="hero-tile-icon">
-                  <IconPlus />
-                </span>
-                <strong>{t("New profile")}</strong>
-              </Link>
-              <Link className="hero-tile" href="/privacy">
-                <span className="hero-tile-icon">
-                  <IconShield />
-                </span>
-                <strong>{t("Settings")}</strong>
-              </Link>
-            </>
-          )}
-        </div>
+        ) : null}
       </section>
 
       <div className="hub-body">
         {!me ? (
-          <div className="empty">
-            <EmptyMark />
-            <p>{t("No profile yet. Create yours to record tests on this phone.")}</p>
-            <Link className="btn btn-primary" href="/athletes/new" style={{ marginTop: 16 }}>
-              {t("New profile")}
+          <section className="consent-card">
+            <h2>{t("Create your profile")}</h2>
+            <p className="note">{t("Your name and academy come from your login.")}</p>
+            <Link className="btn btn-primary" href="/athletes/new">
+              {t("Create profile")}
             </Link>
-          </div>
-        ) : (
-          <Link href={`/athletes/detail?id=${encodeURIComponent(me.id)}`} className="list-sheet list-row">
-            <span className="list-avatar" aria-hidden="true">
-              {me.name.slice(0, 1).toUpperCase()}
-            </span>
-            <span className="list-copy">
-              <strong>{me.name}</strong>
-              <span className="meta">{me.externalId}</span>
-            </span>
-            <span className="list-end">
-              <span className={allowed ? "pill pill-good" : "pill pill-warn"}>
-                {allowed ? t("Consent on") : t("Consent needed")}
-              </span>
-              <span className="list-chevron">
-                <IconChevron />
-              </span>
-            </span>
-          </Link>
-        )}
+          </section>
+        ) : !allowed ? (
+          <>
+            <ConsentRequest athlete={me} />
+            <Link className="text-link" href={profileHref}>
+              {t("View profile")}
+            </Link>
+          </>
+        ) : null}
       </div>
     </>
   );
 }
 
 function CoachAthleteList({ onSample }: { onSample: () => void }) {
-  const { db } = useStore();
+  const { db, commit } = useStore();
   const t = useT();
+  const toast = useToast();
   const [query, setQuery] = useState("");
   const athletes = useMemo(() => {
     if (!db) return [];
+    const q = query.trim().toLowerCase();
     return [...db.athletes]
       .sort((a, b) => a.name.localeCompare(b.name))
-      .filter((athlete) => {
-        const q = query.trim().toLowerCase();
-        if (!q) return true;
-        return (
+      .filter(
+        (athlete) =>
+          !q ||
           athlete.name.toLowerCase().includes(q) ||
           athlete.externalId.toLowerCase().includes(q) ||
-          athlete.organisation.toLowerCase().includes(q)
-        );
-      });
+          athlete.organisation.toLowerCase().includes(q),
+      );
   }, [db, query]);
 
-  if (!db) return null;
+  if (!db?.session) return null;
 
   const sampleLoaded = db.athletes.some((athlete) => athlete.id === "ath_ananya");
   const readyCount = db.athletes.filter((athlete) => canCapture(consentFor(db, athlete.id))).length;
+  // Athletes who asked for consent on this phone: the coach can approve them right here.
+  const waiting = db.consents
+    .filter((item) => item.requestCode && !item.grantedAt)
+    .map((item) => ({ consent: item, athlete: db.athletes.find((a) => a.id === item.athleteId) }))
+    .filter((row) => row.athlete);
 
   return (
     <>
-      <section className="hero">
-        <div className="hero-top">
-          <div>
-            <p className="hero-kicker">{db.session?.organisation}</p>
-            <h1 className="hero-title">{t("Athletes")}</h1>
-          </div>
-          <div className="hero-tools">
-            <ThemeSwitch />
-          </div>
-        </div>
-        <p className="hero-lede">
-          {t("Profiles, consent, and results stay on this device until a sync service is connected.")}
-        </p>
+      <section className="hero hero-compact">
+        <HubTop />
+        <p className="hero-kicker">{db.session.organisation}</p>
+        <h1 className="hero-title">{db.session.name}</h1>
         <div className="hero-grid">
           <Link className="hero-tile" href="/athletes/new">
             <span className="hero-tile-icon">
@@ -221,37 +152,57 @@ function CoachAthleteList({ onSample }: { onSample: () => void }) {
             </span>
             <strong>{t("New athlete")}</strong>
           </Link>
-          <Link className="hero-tile" href="/queue">
+          <Link className="hero-tile" href="/consent">
             <span className="hero-tile-icon">
-              <IconQueue />
+              <IconKey />
             </span>
-            <strong>{t("Queue")}</strong>
-            {db.assessments.length > 0 ? <span className="hero-tag">{db.assessments.length}</span> : null}
+            <strong>{t("Approve consent")}</strong>
+            {waiting.length ? <span className="hero-tag">{waiting.length}</span> : null}
           </Link>
-          <Link className="hero-tile" href="/privacy">
-            <span className="hero-tile-icon">
-              <IconShield />
-            </span>
-            <strong>{t("Settings")}</strong>
-          </Link>
-          <button className="hero-tile" type="button" onClick={onSample} disabled={sampleLoaded}>
-            <span className="hero-tile-icon">
-              <IconAthletes />
-            </span>
-            <strong>{sampleLoaded ? t("Demo loaded") : t("Load demo class")}</strong>
-          </button>
         </div>
       </section>
 
       <div className="hub-body">
+        {waiting.length ? (
+          <section>
+            <h2 className="section-title">{t("Consent requests on this phone")}</h2>
+            <div className="list-sheet">
+              {waiting.map(({ consent, athlete }, i) => (
+                <div key={consent.id} className={i === waiting.length - 1 ? "list-row" : "list-row has-rule"}>
+                  <span className="list-avatar" aria-hidden="true">
+                    {athlete!.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="list-copy">
+                    <strong>{athlete!.name}</strong>
+                    <span className="meta">
+                      {t("{n} yrs", { n: ageYears(athlete!.dob) })} · {consent.requestCode}
+                    </span>
+                  </span>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    type="button"
+                    onClick={() => {
+                      commit((current) =>
+                        approveConsent(current, {
+                          athleteId: athlete!.id,
+                          approvedBy: current.session?.name || t("Coach"),
+                          actor: current.session?.name || "Coach",
+                        }),
+                      );
+                      toast.show(t("Approved {name}.", { name: athlete!.name }), { successHaptic: true });
+                    }}
+                  >
+                    {t("Approve")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <label className="search-bar">
-          <IconClock />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("Search athletes")}
-            aria-label={t("Search athletes")}
-          />
+          <IconSearch />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("Search athletes")} aria-label={t("Search athletes")} />
           <span className="search-chip">
             {readyCount} {t("ready")}
           </span>
@@ -267,7 +218,6 @@ function CoachAthleteList({ onSample }: { onSample: () => void }) {
             {athletes.map((athlete, index) => {
               const consent = canCapture(consentFor(db, athlete.id));
               const summary = athleteSummary(db, athlete.id, t);
-              const group = ageGroupLabel(ageGroup(athlete.dob));
               return (
                 <Link
                   key={athlete.id}
@@ -280,14 +230,11 @@ function CoachAthleteList({ onSample }: { onSample: () => void }) {
                   <span className="list-copy">
                     <strong>{athlete.name}</strong>
                     <span className="meta">
-                      {athlete.externalId} · {t(group)} · {t("{n} yrs", { n: ageYears(athlete.dob) })}
+                      {t("{n} yrs", { n: ageYears(athlete.dob) })} · {summary || t("No results yet")}
                     </span>
-                    <span className="meta">{summary || t("No results yet")}</span>
                   </span>
                   <span className="list-end">
-                    <span className={consent ? "pill pill-good" : "pill pill-warn"}>
-                      {consent ? t("Consent on") : t("Consent needed")}
-                    </span>
+                    <span className={consent ? "pill pill-good" : "pill pill-warn"}>{consent ? t("Consent on") : t("Consent needed")}</span>
                     <span className="list-chevron">
                       <IconChevron />
                     </span>
@@ -296,6 +243,11 @@ function CoachAthleteList({ onSample }: { onSample: () => void }) {
               );
             })}
           </div>
+        )}
+        {sampleLoaded ? null : (
+          <button className="text-link" type="button" onClick={onSample}>
+            {t("Load demo class")}
+          </button>
         )}
       </div>
     </>

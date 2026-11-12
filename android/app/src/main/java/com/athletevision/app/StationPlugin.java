@@ -2,6 +2,7 @@ package com.athletevision.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
@@ -39,6 +40,11 @@ import java.util.Set;
  * Bluetooth remote starts the attempt.
  *
  * deviceHealth: how hot the phone is and how much battery is left.
+ *
+ * followPhone: while a camera test is open, the screen turns with the phone even when the
+ * phone's rotation lock is on. The camera picture and the marks go with the screen, so with the
+ * lock on a sideways test would keep asking for the phone to be turned. Off again, the app goes
+ * back to what it asked for before (normally the phone's own setting).
  */
 @CapacitorPlugin(name = "Station")
 public class StationPlugin extends Plugin {
@@ -52,6 +58,8 @@ public class StationPlugin extends Plugin {
     private int speechState = SPEECH_OFF;
     private final List<PluginCall> waitingForSpeech = new ArrayList<>();
     private volatile boolean captureKeys;
+    /** What the activity asked for before followPhone turned on; null while it is off. */
+    private Integer orientationBefore;
 
     @PluginMethod
     public void print(PluginCall call) {
@@ -176,6 +184,24 @@ public class StationPlugin extends Plugin {
             notifyListeners("captureKey", new JSObject());
         }
         return true;
+    }
+
+    @PluginMethod
+    public void followPhone(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        Activity activity = getActivity();
+        activity.runOnUiThread(() -> {
+            if (on) {
+                if (orientationBefore == null) orientationBefore = activity.getRequestedOrientation();
+                // SENSOR turns with the phone whatever the rotation lock says, through the
+                // positions the phone normally uses (on most phones not upside down).
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+            } else if (orientationBefore != null) {
+                activity.setRequestedOrientation(orientationBefore);
+                orientationBefore = null;
+            }
+            call.resolve();
+        });
     }
 
     @PluginMethod

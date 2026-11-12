@@ -27,6 +27,7 @@ import {
   statusLabel,
 } from "@/lib/domain";
 import { currentGeo, formatGeo, warmGeo } from "@/lib/geo";
+import { holdScreenFollowsPhone } from "@/lib/native";
 import { localeOf, useI18n, useT } from "@/lib/i18n";
 import { dataUrlToBlob, formatBytes, putClip, STILL_PREFIX } from "@/lib/media";
 import { localVideoRef, putLocalVideo } from "@/lib/mediaStore";
@@ -168,6 +169,11 @@ function Session({ athleteId, protocol }: { athleteId: string; protocol: Protoco
       router.replace(`/athletes/detail?id=${encodeURIComponent(athlete.id)}`);
     }
   }, [db, athlete, router]);
+
+  // On a filmed test the screen turns with the phone, rotation lock or not (Android), from the
+  // camera through the review and back, until the coach returns to the instructions.
+  const followsPhone = !!plan && step !== "brief";
+  useEffect(() => (followsPhone ? holdScreenFollowsPhone() : undefined), [followsPhone]);
 
   const heightCm = db && athlete ? latestValue(db, athlete.id, "height") : null;
   const dob = athlete?.dob;

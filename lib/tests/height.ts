@@ -36,8 +36,17 @@ import {
  *
  * Against the wall: the same geometry tells how far the heels are from the wall. A heel standing
  * d cm out from the wall is nearer the lens, so it lands lower on the wall scale than its real
- * height h: the reading is r = c + (h − c)·D / (D − d), which gives d = D·(r − h) / (r − c). A heel
- * that reads above where a flat heel can be (d < 0) has been lifted off the floor.
+ * height h: the reading is r = c + (h − c)·D / (D − d), which gives d = D·(r − h) / (r − c). Each
+ * centimetre of error in the heel's reading moves d by about two, so only a heel clearly away
+ * from the wall is told about (offWallCm); with the lens at head height a few centimetres off the
+ * wall hardly change the reading.
+ *
+ * Heels flat: the heel landmark seen from the front is a guess a few centimetres either way, and
+ * the floor is extrapolated from the marks, so an absolute "heel above the floor" test called
+ * flat heels raised. The heels are instead compared with where they were when the attempt
+ * started: rising onto the toes while stretching up is what spoils a reading. A heel that stands
+ * still far above the floor (marksOffCm) means the marks' typed values do not match the wall
+ * (a mark at the floor left at its 100 cm default, say), and that is said instead.
  *
  * Every frame the posture is checked and the most important problem is shown in plain words
  * (the coach line), with the body part marked on the picture. Readings pause while a problem
@@ -50,8 +59,12 @@ export const HEIGHT = {
   minReadings: 8,
   /** Time after start to collect the readings; they pause while the stance is wrong. */
   maxMs: 20_000,
-  /** Head-centre movement (cm) over 0.6 s that counts as standing still. */
-  stillCm: 1.2,
+  /**
+   * Head-centre movement (cm) from its middle position over 0.6 s that counts as standing still.
+   * Measured from the middle rather than the first frame, one jittery landmark does not count as
+   * a step: a still athlete with the lite model's jitter stays under it nearly always.
+   */
+  stillCm: 1.0,
   /** Vertex in front of the wall plane (m). Head half-depth for children and adults. */
   vertexOffsetM: 0.1,
   /** Typical phone main camera: focal length ≈ 0.72 × long side in pixels (26 mm equivalent). */
@@ -62,10 +75,12 @@ export const HEIGHT = {
   sampleEveryMs: 140,
   /** Height (cm) of the heel landmark above the floor with the foot flat. */
   heelLiftCm: 3,
-  /** Heel landmark further than this (cm) in front of the wall: not against the wall. It sits ~4 cm in front of the back of the heel. */
-  offWallCm: 10,
-  /** Heel landmark this far (cm) "behind" the wall is higher than a flat heel can be: heels raised (≈ 3 cm lift). */
-  raisedCm: 6,
+  /** Heel landmark further than this (cm) in front of the wall: clearly not against it (a step away). */
+  offWallCm: 25,
+  /** Heels risen this much (cm on the wall scale) since the attempt started: on the toes. */
+  riseCm: 4,
+  /** A still heel reading this high (cm) above the floor: the marks' values do not match the wall. */
+  marksOffCm: 20,
   /** Shoulders over hips: more than this from upright (degrees) is leaning to one side. */
   leanDeg: 7,
   /** Ear line tilted more than this (degrees). */
@@ -85,6 +100,7 @@ export const HEIGHT = {
 
 type ProblemId =
   | "noAthlete"
+  | "marksOff"
   | "headCut"
   | "lean"
   | "offWall"
@@ -106,6 +122,11 @@ const PROBLEMS: Record<ProblemId, { text: string; blocking: boolean; why: string
     blocking: true,
     why: "Nobody was seen in front of the wall. Stand beside the tape marks, then measure again.",
   },
+  marksOff: {
+    text: "The wall marks don't match the floor. Check the height typed for each mark",
+    blocking: true,
+    why: "The wall marks did not match the floor. Mark the wall again and check the height typed for each mark.",
+  },
   headCut: {
     text: "The top of the head is cut off. Move the phone back or raise it",
     blocking: true,
@@ -124,7 +145,7 @@ const PROBLEMS: Record<ProblemId, { text: string; blocking: boolean; why: string
   heelsUp: {
     text: "Keep both heels flat on the floor",
     blocking: true,
-    why: "The heels were off the floor. Keep both heels flat, then measure again.",
+    why: "The heels came off the floor during the reading. Keep both heels flat, then measure again.",
   },
   moving: {
     text: "Hold still",
@@ -154,6 +175,8 @@ interface Reading {
 interface PostureSample {
   t: number;
   heelGap: number | null;
+  /** The heels' reading on the wall scale (cm above the floor, as the marks say). */
+  heelCm: number | null;
   lean: number | null;
   tilt: number | null;
 }
@@ -172,7 +195,7 @@ function offVertical(a: Vec, b: Vec): number {
   return (Math.atan2(Math.abs(b.x - a.x), Math.abs(b.y - a.y)) * 180) / Math.PI;
 }
 
-function smoothedValue(samples: PostureSample[], key: "heelGap" | "lean" | "tilt"): number | null {
+function smoothedValue(samples: PostureSample[], key: "heelGap" | "heelCm" | "lean" | "tilt"): number | null {
   const values = samples.map((s) => s[key]).filter((v): v is number => v != null && Number.isFinite(v));
   if (!values.length) return null;
   return values.length >= 3 ? median(values) : values[values.length - 1];
@@ -197,6 +220,9 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
   const pending: TestEvent[] = [];
   let still = false;
   let heelGap: number | null = null;
+  let heelCm: number | null = null;
+  /** Where the heels read when the attempt started (or first after it): heelsUp is a rise from here. */
+  let heelBase: number | null = null;
   let leanNow: number | null = null;
   let tiltNow: number | null = null;
   let feetSeen = false;
@@ -246,27 +272,39 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
     return ((w - centre) * HEIGHT.vertexOffsetM) / m;
   }
 
-  /** Heel landmark distance in front of the wall (cm), or null when the heels or the geometry are unclear. */
-  function heelGapNow(pose: Pose): number | null {
+  /** The heels' reading on the wall scale, or null when they are not seen. */
+  function heelReading(pose: Pose): number | null {
+    if (!scale) return null;
     const k = pose.kp;
     const heels = [k[29], k[30]].filter((p) => seen(p, 0.4) && p.y < frameH - 1);
     if (!heels.length) return null;
-    const r = median(heels.map((p) => readOn(p) ?? 0));
+    return median(heels.map((p) => readOn(p) ?? 0));
+  }
+
+  /** Heel landmark distance in front of the wall (cm), or null when the heels or the geometry are unclear. */
+  function heelGapNow(r: number | null): number | null {
+    if (r == null) return null;
     const c = lensCm();
     const D = cameraCm(r);
     if (c == null || D == null || c - r < 30) return null;
     return (D * (r - HEIGHT.heelLiftCm)) / (r - c);
   }
 
+  const marksOff = () => still && heelCm != null && heelCm > HEIGHT.marksOffCm;
+  const heelRise = () => (heelBase != null && heelCm != null ? heelCm - heelBase : null);
+
   function evaluate(frame: AnalyzerFrame): ProblemId[] {
     const out: ProblemId[] = [];
     if (!athlete || !scale) return ["noAthlete"];
     const k = athlete.kp;
     const roll = level?.roll ?? 0;
+    const off = marksOff();
+    if (off) out.push("marksOff");
     if (headCut) out.push("headCut");
     if (leanNow != null && leanNow > HEIGHT.leanDeg + roll) out.push("lean");
-    if (heelGap != null && heelGap > HEIGHT.offWallCm) out.push("offWall");
-    if (heelGap != null && heelGap < -HEIGHT.raisedCm) out.push("heelsUp");
+    if (!off && heelGap != null && heelGap > HEIGHT.offWallCm) out.push("offWall");
+    const rise = heelRise();
+    if (!off && rise != null && rise > HEIGHT.riseCm) out.push("heelsUp");
     if (!still) out.push("moving");
     if (frame.level && Math.max(frame.level.pitch, frame.level.roll) > HEIGHT.levelDeg) out.push("notLevel");
     const head = headCentre(athlete);
@@ -324,6 +362,7 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
     start(t) {
       startT = t;
       lastPreciseAt = -Infinity;
+      heelBase = heelCm;
     },
     push(frame: AnalyzerFrame) {
       const dt = lastT ? clamp(frame.t - lastT, 0, 200) : 0;
@@ -342,6 +381,7 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
         heads.length = 0;
         posture.length = 0;
         heelGap = null;
+        heelCm = null;
         leanNow = null;
         tiltNow = null;
         headCut = false;
@@ -352,7 +392,9 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
         heads.push({ t: frame.t, p: head });
         while (heads.length && frame.t - heads[0].t > 600) heads.shift();
         const pxPerCm = scale.pxPerUnit(readOn(head) ?? 150);
-        const span = heads.length > 3 ? Math.max(...heads.map((h) => dist(h.p, heads[0].p))) / pxPerCm : Infinity;
+        // Movement from the window's middle position, so one jittery landmark does not count as moving.
+        const mid = heads.length > 3 ? { x: median(heads.map((h) => h.p.x)), y: median(heads.map((h) => h.p.y)) } : null;
+        const span = mid ? Math.max(...heads.map((h) => dist(h.p, mid))) / pxPerCm : Infinity;
         still = span <= HEIGHT.stillCm;
         headCut = head.y - headWidth(athlete) * 0.95 < 2;
         feetSeen = [k[29], k[30]].some((p) => seen(p, 0.4) && p.y < frame.height - 1);
@@ -361,9 +403,13 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
             ? offVertical({ x: (k[23].x + k[24].x) / 2, y: (k[23].y + k[24].y) / 2 }, { x: (k[11].x + k[12].x) / 2, y: (k[11].y + k[12].y) / 2 })
             : null;
         const tilt = seen(k[7], 0.5) && seen(k[8], 0.5) ? 90 - offVertical(k[7], k[8]) : null;
-        posture.push({ t: frame.t, heelGap: heelGapNow(athlete), lean, tilt });
+        const r = heelReading(athlete);
+        posture.push({ t: frame.t, heelGap: heelGapNow(r), heelCm: r, lean, tilt });
         while (posture.length && frame.t - posture[0].t > HEIGHT.smoothMs) posture.shift();
         heelGap = smoothedValue(posture, "heelGap");
+        heelCm = smoothedValue(posture, "heelCm");
+        // Heels unseen when the attempt started: the first clear, still reading after it is the base.
+        if (startT != null && heelBase == null && heelCm != null && still) heelBase = heelCm;
         leanNow = smoothedValue(posture, "lean");
         tiltNow = smoothedValue(posture, "tilt");
       }
@@ -412,9 +458,11 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
       const s = summarise(readings.map((r) => r.cm));
       const judged = !!athlete && !!scale;
       const roll = level?.roll ?? 0;
+      const rise = heelRise();
       const checks: Check[] = [
-        { id: "wall", label: "Against the wall", ok: judged && heelGap != null ? heelGap <= HEIGHT.offWallCm : null },
-        { id: "heels", label: "Heels down", ok: judged && heelGap != null ? heelGap >= -HEIGHT.raisedCm : null },
+        { id: "marks", label: "Wall marks match the floor", ok: judged && heelCm != null && still ? !marksOff() : null },
+        { id: "wall", label: "Against the wall", ok: judged && heelGap != null && !marksOff() ? heelGap <= HEIGHT.offWallCm : null },
+        { id: "heels", label: "Heels down", ok: judged && rise != null ? rise <= HEIGHT.riseCm : null },
         { id: "straight", label: "Standing straight", ok: judged && leanNow != null ? leanNow <= HEIGHT.leanDeg + roll : null },
         { id: "still", label: "Standing still", ok: judged ? still : null },
       ];
@@ -494,7 +542,7 @@ export function createHeight(options: { calibration: Calibration }): Analyzer & 
       if (!scale) return;
       const low = options.calibration.marks.low;
       const high = options.calibration.marks.high;
-      if (low && high) painter.line(low, high, "warn", 2, true);
+      if (low && high) painter.line(low, high, shown === "marksOff" ? "bad" : "warn", shown === "marksOff" ? 4 : 2, true);
       // Mark the body part the coach line is about.
       if (athlete && !finished && shown) {
         const k = athlete.kp;

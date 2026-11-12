@@ -12,6 +12,7 @@ import type { PaletteId } from "@/lib/theme";
  *  - prepareVoice, speak: spoken prompts (Android only; Android's WebView has no speechSynthesis).
  *  - captureKeys: a volume key or Bluetooth remote starts the attempt (Android only).
  *  - deviceHealth: heat and battery (Android only).
+ *  - followPhone: the screen turns with the phone despite the rotation lock (Android only).
  * In a plain browser these fall back to the web APIs, or do nothing.
  */
 interface StationPlugin {
@@ -21,6 +22,7 @@ interface StationPlugin {
   speak(options: { text: string }): Promise<void>;
   captureKeys(options: { on: boolean }): Promise<void>;
   deviceHealth(): Promise<{ thermal?: number; battery?: number; charging?: boolean }>;
+  followPhone(options: { on: boolean }): Promise<void>;
   addListener(event: "captureKey", listener: () => void): Promise<PluginListenerHandle>;
 }
 
@@ -139,6 +141,44 @@ export async function deviceHealth(): Promise<DeviceHealth> {
   } catch {
     return { thermal: null, battery: null, charging: false };
   }
+}
+
+let screenHolds = 0;
+let screenFollows = false;
+let screenRelease: ReturnType<typeof setTimeout> | null = null;
+/** The camera closing as its review opens, or the other way round, must not turn the screen back and forth. */
+const SCREEN_RELEASE_MS = 600;
+
+/**
+ * While held, the screen turns with the phone even when the phone's rotation lock is on (Android
+ * only). The camera tests need the screen the way the phone is held: with the lock on, a sideways
+ * test would keep asking for the phone to be turned. Holds add up, so the camera screen and the
+ * test page can both hold it. Returns the release.
+ */
+export function holdScreenFollowsPhone(): () => void {
+  if (!isNative() || Capacitor.getPlatform() !== "android") return () => {};
+  screenHolds += 1;
+  if (screenRelease) {
+    clearTimeout(screenRelease);
+    screenRelease = null;
+  }
+  if (!screenFollows) {
+    screenFollows = true;
+    Station.followPhone({ on: true }).catch(() => undefined);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    screenHolds -= 1;
+    if (screenHolds > 0) return;
+    screenRelease = setTimeout(() => {
+      screenRelease = null;
+      if (screenHolds > 0 || !screenFollows) return;
+      screenFollows = false;
+      Station.followPhone({ on: false }).catch(() => undefined);
+    }, SCREEN_RELEASE_MS);
+  };
 }
 
 /** Turns the native keep-screen-on flag on or off. Returns false when there is no native shell. */

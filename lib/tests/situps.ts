@@ -66,6 +66,7 @@ export const SITUP = {
   handOffMs: 250,
   handOffFraction: 0.35,
   /** Lost the athlete for this long in the middle of a sit-up: that sit-up is not judged. */
+  /** Unseen this long (ms, or six frame gaps on a slow phone) drops the rep under way. */
   lostMs: 700,
   /** Knee angle above this at the start is flagged (handbook: under 90°). */
   kneeMaxDeg: 100,
@@ -175,6 +176,9 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
   let notCounted = 0;
   let lostRun = 0;
   let lastFrameT: number | null = null;
+  /** Time between frames (ms), the last few. */
+  const gaps: number[] = [];
+  const lostLimit = () => Math.max(SITUP.lostMs, 6 * (gaps.length ? [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)] : 33));
   let last: SitUpMetrics | null = null;
   let joints: { S: Vec; H: Vec; K: Vec; E: Vec | null } | null = null;
   let lastTracked = false;
@@ -432,6 +436,10 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
     push(frame: AnalyzerFrame) {
       if (finished) return;
       const t = frame.t;
+      if (lastFrameT != null && t > lastFrameT) {
+        gaps.push(t - lastFrameT);
+        if (gaps.length > 15) gaps.shift();
+      }
       if (startT != null && t >= endT) {
         finished = true;
         lastFrameT = t;
@@ -472,7 +480,7 @@ export function createSitUps(options: SitUpOptions): Analyzer & { metrics(): Sit
         lastTracked = false;
         if (startT != null && t >= startT) {
           lostRun += lastFrameT == null ? 0 : clamp(t - lastFrameT, 0, 250);
-          if (lostRun >= SITUP.lostMs && phase !== "wait") {
+          if (lostRun >= lostLimit() && phase !== "wait") {
             if (phase === "up" && rep && !rep.judged) {
               rep.judged = true;
               emit(t, "foul", "Lost sight of the athlete", false);

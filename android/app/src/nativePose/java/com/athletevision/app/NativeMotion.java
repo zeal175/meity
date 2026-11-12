@@ -1,32 +1,52 @@
 package com.athletevision.app;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import org.json.JSONException;
 
 /**
  * The same frame difference as lib/vision/motion.ts: a small grey grid, a threshold, a 3×3 majority
  * pass, then 4-connected blobs. The capture screen asks for a 224-wide grid and a threshold of 20.
+ *
+ * The grid is drawn with bilinear filtering, as the canvas in MotionSensor draws it, rather than
+ * picked pixel by pixel, so sensor noise averages out the same way on both paths. Worker thread
+ * only; the buffers are reused from frame to frame.
  */
 final class NativeMotion {
 
     private final int sampleWidth;
     private final int threshold;
+    private final int maxBlobs;
+    private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect to = new Rect();
+    private Bitmap small;
+    private Canvas canvas;
+    private int[] pixels;
+    private byte[] grey;
     private byte[] prev;
+    private byte[] raw;
+    private byte[] clean;
+    private int[] labels;
+    private int[] stack;
+    private int[] members;
+    private boolean hasPrev = false;
     private int gw;
     private int gh;
 
-    NativeMotion(int sampleWidth, int threshold) {
+    NativeMotion(int sampleWidth, int threshold, int maxBlobs) {
         this.sampleWidth = sampleWidth;
         this.threshold = threshold;
+        this.maxBlobs = maxBlobs;
     }
 
     void reset() {
-        prev = null;
+        hasPrev = false;
     }
 
     /** Full-frame sample. The first call returns empty blobs, matching MotionSensor. */
@@ -34,24 +54,32 @@ final class NativeMotion {
         int w = frame.getWidth();
         int h = frame.getHeight();
         int gridW = Math.max(16, Math.min(sampleWidth, w));
-        int gridH = Math.max(12, Math.round((h / (float) w) * gridW));
-        if (prev == null || gridW != gw || gridH != gh) {
+        int gridH = Math.max(12, (int) Math.round((h / (double) w) * gridW));
+        if (small == null || gridW != gw || gridH != gh) {
             gw = gridW;
             gh = gridH;
-            prev = null;
+            if (small != null) small.recycle();
+            small = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
+            canvas = new Canvas(small);
+            int n = gw * gh;
+            pixels = new int[n];
+            grey = new byte[n];
+            prev = new byte[n];
+            raw = new byte[n];
+            clean = new byte[n];
+            labels = new int[n];
+            stack = new int[n];
+            members = new int[n];
+            hasPrev = false;
         }
-        int[] pixels = new int[w * h];
-        frame.getPixels(pixels, 0, w, 0, 0, w, h);
-        byte[] grey = new byte[gw * gh];
-        for (int y = 0; y < gh; y++) {
-            int sy = Math.min(h - 1, (int) ((y + 0.5f) * h / gh));
-            for (int x = 0; x < gw; x++) {
-                int sx = Math.min(w - 1, (int) ((x + 0.5f) * w / gw));
-                grey[y * gw + x] = luma(pixels[sy * w + sx]);
-            }
+        to.set(0, 0, gw, gh);
+        canvas.drawBitmap(frame, null, to, filter);
+        small.getPixels(pixels, 0, gw, 0, 0, gw, gh);
+        int n = gw * gh;
+        for (int i = 0; i < n; i++) {
+            int p = pixels[i];
+            grey[i] = (byte) ((((p >> 16) & 0xff) * 77 + ((p >> 8) & 0xff) * 150 + (p & 0xff) * 29) >> 8);
         }
-        byte[] previous = prev;
-        prev = Arrays.copyOf(grey, grey.length);
         double sx = w / (double) gw;
         double sy = h / (double) gh;
         JSObject out = new JSObject();
@@ -60,32 +88,36 @@ final class NativeMotion {
         out.put("sx", sx);
         out.put("sy", sy);
         JSArray blobs = new JSArray();
-        if (previous == null || previous.length != grey.length) {
+        if (!hasPrev) {
+            System.arraycopy(grey, 0, prev, 0, n);
+            hasPrev = true;
             out.put("energy", 0);
             out.put("blobs", blobs);
             return out;
         }
-        byte[] raw = new byte[grey.length];
-        for (int i = 0; i < grey.length; i++) {
-            int d = (grey[i] & 0xff) - (previous[i] & 0xff);
+        for (int i = 0; i < n; i++) {
+            int d = (grey[i] & 0xff) - (prev[i] & 0xff);
             raw[i] = (byte) (d > threshold || d < -threshold ? 1 : 0);
         }
-        byte[] clean = new byte[grey.length];
+        System.arraycopy(grey, 0, prev, 0, n);
+        java.util.Arrays.fill(clean, (byte) 0);
         int changed = 0;
         for (int y = 1; y < gh - 1; y++) {
             for (int x = 1; x < gw - 1; x++) {
                 int i = y * gw + x;
-                int n =
+                int count =
                     raw[i - gw - 1] + raw[i - gw] + raw[i - gw + 1] +
                     raw[i - 1] + raw[i] + raw[i + 1] +
                     raw[i + gw - 1] + raw[i + gw] + raw[i + gw + 1];
-                if (n >= 4) {
+                if (count >= 4) {
                     clean[i] = 1;
                     changed++;
                 }
             }
         }
-        for (GridBlob blob : label(clean, gw, gh, minBlobArea)) {
+        List<GridBlob> found = label(minBlobArea);
+        for (int b = 0; b < found.size() && b < maxBlobs; b++) {
+            GridBlob blob = found.get(b);
             JSObject item = new JSObject();
             item.put("x0", blob.x0 * sx);
             item.put("y0", blob.y0 * sy);
@@ -97,25 +129,20 @@ final class NativeMotion {
             item.put("torsoX", (blob.torsoX + 0.5) * sx);
             blobs.put(item);
         }
-        out.put("energy", changed / (double) (gw * gh));
+        out.put("energy", changed / (double) n);
         out.put("blobs", blobs);
         return out;
     }
 
-    private static byte luma(int pixel) {
-        int r = (pixel >> 16) & 0xff;
-        int g = (pixel >> 8) & 0xff;
-        int b = pixel & 0xff;
-        return (byte) ((r * 77 + g * 150 + b * 29) >> 8);
-    }
-
-    private static List<GridBlob> label(byte[] mask, int w, int h, int minArea) {
-        int[] labels = new int[mask.length];
-        int[] stack = new int[mask.length];
+    /** 4-connected components of `clean` with a stack (no recursion). Largest first. */
+    private List<GridBlob> label(int minArea) {
+        int w = gw;
+        int h = gh;
+        java.util.Arrays.fill(labels, 0);
         List<GridBlob> blobs = new ArrayList<>();
         int next = 1;
-        for (int start = 0; start < mask.length; start++) {
-            if (mask[start] == 0 || labels[start] != 0) continue;
+        for (int start = 0; start < clean.length; start++) {
+            if (clean[start] == 0 || labels[start] != 0) continue;
             int id = next++;
             labels[start] = id;
             int top = 0;
@@ -124,10 +151,9 @@ final class NativeMotion {
             int y0 = h;
             int x1 = 0;
             int y1 = 0;
-            int sumX = 0;
-            int sumY = 0;
+            long sumX = 0;
+            long sumY = 0;
             int area = 0;
-            int[] members = new int[mask.length];
             int memberCount = 0;
             while (top > 0) {
                 int i = stack[--top];
@@ -141,31 +167,30 @@ final class NativeMotion {
                 if (x > x1) x1 = x;
                 if (y < y0) y0 = y;
                 if (y > y1) y1 = y;
-                if (x > 0 && mask[i - 1] != 0 && labels[i - 1] == 0) {
+                if (x > 0 && clean[i - 1] != 0 && labels[i - 1] == 0) {
                     labels[i - 1] = id;
                     stack[top++] = i - 1;
                 }
-                if (x < w - 1 && mask[i + 1] != 0 && labels[i + 1] == 0) {
+                if (x < w - 1 && clean[i + 1] != 0 && labels[i + 1] == 0) {
                     labels[i + 1] = id;
                     stack[top++] = i + 1;
                 }
-                if (y > 0 && mask[i - w] != 0 && labels[i - w] == 0) {
+                if (y > 0 && clean[i - w] != 0 && labels[i - w] == 0) {
                     labels[i - w] = id;
                     stack[top++] = i - w;
                 }
-                if (y < h - 1 && mask[i + w] != 0 && labels[i + w] == 0) {
+                if (y < h - 1 && clean[i + w] != 0 && labels[i + w] == 0) {
                     labels[i + w] = id;
                     stack[top++] = i + w;
                 }
             }
             if (area < minArea) continue;
             double cut = y0 + (y1 - y0) * 0.55;
-            int tx = 0;
+            long tx = 0;
             int tn = 0;
             for (int m = 0; m < memberCount; m++) {
                 int i = members[m];
-                int y = i / w;
-                if (y <= cut) {
+                if (i / w <= cut) {
                     tx += i % w;
                     tn++;
                 }
@@ -182,7 +207,6 @@ final class NativeMotion {
             blobs.add(blob);
         }
         blobs.sort((a, b) -> Integer.compare(b.area, a.area));
-        if (blobs.size() > 12) return blobs.subList(0, 12);
         return blobs;
     }
 

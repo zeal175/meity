@@ -2,12 +2,11 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect } from "react";
 import { AthleteProfileForm } from "@/components/AthleteProfileForm";
 import { BrandKicker, Screen } from "@/components/Screen";
 import { useToast } from "@/components/Toast";
 import { updateAthlete } from "@/lib/actions";
-import { isMinor } from "@/lib/domain";
 import { useT } from "@/lib/i18n";
 import { markNavDirection } from "@/lib/navMotion";
 import { canAccessAthlete, isAthleteRole } from "@/lib/role";
@@ -28,7 +27,6 @@ function EditBody() {
   const t = useT();
   const router = useRouter();
   const toast = useToast();
-  const [error, setError] = useState("");
   const athlete = db?.athletes.find((item) => item.id === id);
   const allowed = db && id ? canAccessAthlete(db, id) : false;
   const back = athlete
@@ -65,18 +63,11 @@ function EditBody() {
             <Link href={back} onClick={() => markNavDirection("pop")}>
               {athlete.name}
             </Link>
-            {" · "}
-            {t("Edit profile")}
           </p>
-          <div className="page-head">
-            <div>
-              <h1>{t("Edit profile")}</h1>
-              <p className="lede">{t("Update the fields below, then save.")}</p>
-            </div>
-          </div>
-          {error ? <p className="error">{error}</p> : null}
+          <h1 className="page-title">{t("Edit profile")}</h1>
           <AthleteProfileForm
             key={`${athlete.id}-${athlete.updatedAt}`}
+            fromLogin={isAthleteRole(db.session)}
             initial={{
               name: athlete.name,
               dob: athlete.dob,
@@ -93,22 +84,7 @@ function EditBody() {
               router.push(back);
             }}
             onSave={(fields) => {
-              if (!fields.name.trim() || !fields.dob || !fields.organisation.trim()) {
-                setError(t("Name, date of birth, and organisation are required."));
-                return;
-              }
-              if (isMinor(fields.dob) && !fields.guardianName.trim()) {
-                setError(t("Guardian name is required for athletes under 18."));
-                return;
-              }
-              setError("");
-              commit((current) =>
-                updateAthlete(current, {
-                  id: athlete.id,
-                  ...fields,
-                  actor: current.session?.name || "Coach",
-                }),
-              );
+              commit((current) => updateAthlete(current, { id: athlete.id, ...fields, actor: current.session?.name || "Coach" }));
               toast.show(t("Profile saved."), { successHaptic: true });
               markNavDirection("pop");
               router.push(back);

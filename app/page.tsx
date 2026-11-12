@@ -2,31 +2,41 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { TextField } from "@/components/Field";
 import { Logo } from "@/components/Icons";
 import { Loading, Phone, ThemeSwitch } from "@/components/Screen";
-import { signIn } from "@/lib/actions";
+import { registerAccount, signInAccount } from "@/lib/actions";
 import {
   DEMO_ACCOUNTS,
+  MIN_PASSWORD,
+  findAccount,
   findDemoAccount,
   isValidAadhaar,
   isValidEmail,
+  makeAccount,
   normalizeAadhaar,
-  normalizeEmail,
+  passwordMatches,
 } from "@/lib/auth";
 import { useT } from "@/lib/i18n";
 import { useStore } from "@/lib/store";
-import type { Role } from "@/lib/types";
+import type { DB, Role } from "@/lib/types";
+
+type Mode = "signin" | "register";
+type Field = "role" | "name" | "organisation" | "email" | "password" | "aadhaar";
 
 export default function SignInPage() {
   const { db, commit } = useStore();
   const router = useRouter();
   const t = useT();
+  const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [aadhaarId, setAadhaarId] = useState("");
   const [name, setName] = useState("");
   const [organisation, setOrganisation] = useState("");
-  const [role, setRole] = useState<Role>("coach");
+  const [role, setRole] = useState<Role | null>(null);
+  const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
+  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const pathname = usePathname();
   const [elsewhere, setElsewhere] = useState(false);
@@ -58,69 +68,82 @@ export default function SignInPage() {
   }, [db, router, pathname]);
 
   if (!db || db.session || elsewhere) return <Loading />;
+  const accounts = db.accounts;
 
-  function applyDemo(account: (typeof DEMO_ACCOUNTS)[number]) {
-    setEmail(account.email);
-    setPassword(account.password);
-    setAadhaarId(account.aadhaarId);
-    setName(account.name);
-    setOrganisation(account.organisation);
-    setRole(account.role);
+  // Field problems, shown once the field was left or the form was sent.
+  const problems: Partial<Record<Field, string>> = {};
+  if (mode === "register" && !role) problems.role = t("Choose Coach or Athlete.");
+  if (mode === "register" && !name.trim()) problems.name = t("Enter your full name.");
+  if (mode === "register" && !organisation.trim()) problems.organisation = t("Enter your school or academy.");
+  if (!email.trim()) problems.email = t("Enter your email.");
+  else if (!isValidEmail(email)) problems.email = t("Enter a valid email address.");
+  if (!password) problems.password = t("Enter your password.");
+  else if (mode === "register" && password.length < MIN_PASSWORD) problems.password = t("Password must be at least 6 characters.");
+  if (mode === "register" && aadhaarId && !isValidAadhaar(aadhaarId)) problems.aadhaar = t("Aadhaar ID has 12 digits.");
+  const shown = (field: Field) => (submitted || touched[field] ? problems[field] : undefined);
+  const leave = (field: Field) => () => setTouched((current) => ({ ...current, [field]: true }));
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    setTouched({});
+    setSubmitted(false);
     setError("");
   }
 
-  function continueSession(event: React.FormEvent) {
+  function signIn(event: React.FormEvent) {
     event.preventDefault();
-    const cleanEmail = normalizeEmail(email);
-    const cleanAadhaar = normalizeAadhaar(aadhaarId);
-    if (!isValidEmail(cleanEmail)) {
-      setError(t("Enter a valid email address."));
+    setSubmitted(true);
+    setError("");
+    if (problems.email || problems.password) return;
+    const account = findAccount(accounts, email);
+    if (account) {
+      if (!passwordMatches(account, password)) {
+        setError(t("Wrong password for this account."));
+        return;
+      }
+      commit((current) => signInAccount(current, account));
       return;
     }
-    if (password.length < 6) {
-      setError(t("Password must be at least 6 characters."));
+    // The demo accounts are registered on this phone the first time they are used.
+    const demo = findDemoAccount(email, password);
+    if (demo) {
+      const made = makeAccount(demo);
+      commit((current) => signInAccount(registerAccount(current, made), made));
       return;
     }
-    if (!isValidAadhaar(cleanAadhaar)) {
-      setError(t("Enter a 12-digit Aadhaar ID (demo only)."));
+    if (DEMO_ACCOUNTS.some((item) => item.email === email.trim().toLowerCase())) {
+      setError(t("Wrong password for this account."));
       return;
     }
-    const demo = findDemoAccount(cleanEmail, password);
-    const nextName = (demo?.name ?? name).trim();
-    const nextOrg = (demo?.organisation ?? organisation).trim();
-    const nextRole = demo?.role ?? role;
-    if (!nextName || !nextOrg) {
-      setError(t("Add your name and the school or academy."));
-      return;
-    }
-    // Demo emails must use the matching password; other emails are accepted as a local dummy login.
-    if (!demo && DEMO_ACCOUNTS.some((item) => item.email === cleanEmail)) {
-      setError(t("Wrong password for this demo account."));
-      return;
-    }
-    commit((current) =>
-      signIn(current, {
-        name: nextName,
-        organisation: nextOrg,
-        role: nextRole,
-        email: cleanEmail,
-        aadhaarId: cleanAadhaar,
-        signedInAt: new Date().toISOString(),
-      }),
-    );
+    setError(t("No account with this email on this phone. Create an account first."));
   }
+
+  function register(event: React.FormEvent) {
+    event.preventDefault();
+    setSubmitted(true);
+    setError("");
+    if (Object.keys(problems).length || !role) return;
+    if (findAccount(accounts, email) || DEMO_ACCOUNTS.some((item) => item.email === email.trim().toLowerCase())) {
+      setError(t("An account with this email is already on this phone. Sign in instead."));
+      return;
+    }
+    const made = makeAccount({ role, name, organisation, email, password, aadhaarId: aadhaarId || null });
+    commit((current: DB) => signInAccount(registerAccount(current, made), made));
+  }
+
+  const formId = mode === "signin" ? "sign-in" : "register";
 
   return (
     <Phone
       footer={
         <div className="dock">
-          <button className="btn btn-primary" type="submit" form="sign-in">
-            {t("Sign in")}
+          <button className="btn btn-primary" type="submit" form={formId}>
+            {mode === "signin" ? t("Sign in") : t("Create account")}
           </button>
         </div>
       }
     >
-      <main className="screen">
+      <main className="screen signin">
         <div className="signin-top">
           <div className="brand">
             <Logo />
@@ -130,98 +153,110 @@ export default function SignInPage() {
             <ThemeSwitch />
           </div>
         </div>
-        <p className="kicker">{t("SAI physical fitness tests")}</p>
-        <h1>{t("A fitness station on one phone.")}</h1>
-        <p className="lede">
-          {t("Guide the test, record the attempt, and keep the result on this device. Video is not uploaded.")}
-        </p>
-        <form id="sign-in" onSubmit={continueSession}>
-          <div className="role-grid">
-            <button
-              type="button"
-              className={role === "coach" ? "role-card is-selected" : "role-card"}
-              onClick={() => setRole("coach")}
-              aria-pressed={role === "coach"}
-            >
-              <strong>{t("Coach or PE teacher")}</strong>
-              <span>{t("Assess a class, accept a result, or enter one by hand.")}</span>
-            </button>
-            <button
-              type="button"
-              className={role === "athlete" ? "role-card is-selected" : "role-card"}
-              onClick={() => setRole("athlete")}
-              aria-pressed={role === "athlete"}
-            >
-              <strong>{t("Athlete")}</strong>
-              <span>{t("Record your own tests and read the history on this device.")}</span>
-            </button>
-          </div>
+        <h1 className="signin-title">{mode === "signin" ? t("Sign in") : t("Create account")}</h1>
+        <div className="segment signin-mode" role="tablist" aria-label={t("Sign in or create an account")}>
+          <button type="button" role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "is-on" : ""} onClick={() => switchMode("signin")}>
+            {t("Sign in")}
+          </button>
+          <button type="button" role="tab" aria-selected={mode === "register"} className={mode === "register" ? "is-on" : ""} onClick={() => switchMode("register")}>
+            {t("Create account")}
+          </button>
+        </div>
 
-          <label className="field">
-            <span className="field-label">{t("Email")}</span>
-            <input
-              className="input"
-              type="email"
-              autoFocus
-              autoComplete="username"
-              inputMode="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span className="field-label">{t("Password")}</span>
-            <input
-              className="input"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span className="field-label">{t("Aadhaar ID (demo)")}</span>
-            <input
-              className="input"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={14}
-              placeholder="XXXX XXXX XXXX"
-              value={aadhaarId}
-              onChange={(event) => setAadhaarId(normalizeAadhaar(event.target.value))}
-            />
-          </label>
-          <label className="field">
-            <span className="field-label">{t("Your name")}</span>
-            <input className="input" value={name} onChange={(event) => setName(event.target.value)} />
-          </label>
-          <label className="field">
-            <span className="field-label">{t("School or academy")}</span>
-            <input
-              className="input"
-              value={organisation}
-              onChange={(event) => setOrganisation(event.target.value)}
-            />
-          </label>
-
-          <p className="field-hint" style={{ marginTop: 16 }}>
-            {t("Local login only. Aadhaar is a dummy field — no e-KYC and nothing is uploaded.")}
-          </p>
-          <div className="actions" style={{ marginTop: 12, flexWrap: "wrap" }}>
-            <button className="btn btn-ghost" type="button" onClick={() => applyDemo(DEMO_ACCOUNTS[0])}>
-              {t("Fill coach demo")}
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => applyDemo(DEMO_ACCOUNTS[1])}>
-              {t("Fill athlete demo")}
-            </button>
-          </div>
-          <p className="note" style={{ marginTop: 12 }}>
-            {t("Demo coach")}: coach@athletevision.demo / Coach@123
-            <br />
-            {t("Demo athlete")}: athlete@athletevision.demo / Athlete@123
-          </p>
-          {error ? <p className="error">{error}</p> : null}
-        </form>
+        {mode === "signin" ? (
+          <form id="sign-in" onSubmit={signIn} noValidate>
+            <TextField label={t("Email")} required error={shown("email")}>
+              <input
+                className="input"
+                type="email"
+                autoComplete="username"
+                inputMode="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                onBlur={leave("email")}
+              />
+            </TextField>
+            <TextField label={t("Password")} required error={shown("password")}>
+              <input
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                onBlur={leave("password")}
+              />
+            </TextField>
+            {error ? <p className="error" role="alert">{error}</p> : null}
+            <details className="demo-ref">
+              <summary>{t("Demo accounts for reviewers")}</summary>
+              <p>
+                {t("Coach")}: coach@athletevision.demo · Coach@123
+                <br />
+                {t("Athlete")}: athlete@athletevision.demo · Athlete@123
+              </p>
+            </details>
+          </form>
+        ) : (
+          <form id="register" onSubmit={register} noValidate>
+            <div className="field">
+              <span className="field-label">
+                {t("I am a")} <b className="req" aria-hidden="true">*</b>
+              </span>
+              <div className="segment role-pick" role="radiogroup" aria-label={t("I am a")}>
+                <button type="button" role="radio" aria-checked={role === "coach"} className={role === "coach" ? "is-on" : ""} onClick={() => setRole("coach")}>
+                  {t("Coach")}
+                </button>
+                <button type="button" role="radio" aria-checked={role === "athlete"} className={role === "athlete" ? "is-on" : ""} onClick={() => setRole("athlete")}>
+                  {t("Athlete")}
+                </button>
+              </div>
+              {shown("role") ? <span className="field-error">{shown("role")}</span> : null}
+            </div>
+            <TextField label={t("Full name")} required error={shown("name")}>
+              <input className="input" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} onBlur={leave("name")} />
+            </TextField>
+            <TextField label={t("School or academy")} required error={shown("organisation")}>
+              <input className="input" autoComplete="organization" value={organisation} onChange={(event) => setOrganisation(event.target.value)} onBlur={leave("organisation")} />
+            </TextField>
+            <TextField label={t("Email")} required error={shown("email")}>
+              <input
+                className="input"
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                onBlur={leave("email")}
+              />
+            </TextField>
+            <TextField label={t("Password")} required error={shown("password")}>
+              <input
+                className="input"
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                onBlur={leave("password")}
+              />
+            </TextField>
+            <TextField label={t("Aadhaar ID")} error={shown("aadhaar")}>
+              <input
+                className="input"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={14}
+                placeholder="XXXX XXXX XXXX"
+                value={aadhaarId}
+                onChange={(event) => setAadhaarId(normalizeAadhaar(event.target.value))}
+                onBlur={leave("aadhaar")}
+              />
+            </TextField>
+            {error ? <p className="error" role="alert">{error}</p> : null}
+            <p className="form-legend">
+              <b className="req">*</b> {t("Required")}
+            </p>
+          </form>
+        )}
       </main>
     </Phone>
   );

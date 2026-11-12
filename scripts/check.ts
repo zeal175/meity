@@ -24,7 +24,17 @@ import { translate } from "../lib/i18n";
 import { bandFor, midParentalHeight, nextTest, percentileRank, resultIndex, standingFor } from "../lib/norms";
 import { loadSample } from "../lib/sample";
 import { athleteSummary, attemptsFor, canCapture, consentFor } from "../lib/select";
-import { DELEGATE_KEY, DelegateProbe, forgetDelegate, median, PROBE, recallDelegate, rememberDelegate } from "../lib/vision/speed";
+import { DELEGATE_KEY, DelegateProbe, forgetDelegate, median, PROBE, recallDelegate, rememberDelegate, type KeyValueStore } from "../lib/vision/speed";
+import {
+  GPU_REQUESTS,
+  GPU_TRIES,
+  NATIVE_DELEGATE_KEY,
+  NativeDelegateChooser,
+  recallNativeDelegate,
+  resetNativeDelegateRun,
+  type DelegateSwitch,
+  type DelegateSwitcher,
+} from "../lib/vision/nativeDelegate";
 import { raiseResolution } from "../lib/vision/frames";
 import type { PoseEngine } from "../lib/vision/runtime";
 import { FAILS_TO_REPLACE, LiveEngine, type EngineSource } from "../components/capture/liveEngine";
@@ -270,6 +280,16 @@ assert(!healthy.tooSlow && healthy.fps >= 8, "A steady 12-ish pose rate is accep
   assert(cpuSeen.kind === "switch" && cpuSeen.to === "GPU", "Once somebody is in view, the first delegate is timed again");
   const retimed = feed(empty, "GPU", 20, perDelegate);
   assert(retimed.kind === "done" && retimed.delegate === "GPU" && retimed.remember, "The retimed delegate is compared fairly");
+
+  // The native path starts on the CPU and keeps it on a tie: its GPU costs memory.
+  const nativeClose = new DelegateProbe("CPU", "CPU");
+  feed(nativeClose, "CPU", 100, perDelegate);
+  const nativeTie = feed(nativeClose, "GPU", 90, perDelegate);
+  assert(nativeTie.kind === "done" && nativeTie.delegate === "CPU", "Native: a GPU less than 15% faster is a tie and the CPU stays");
+  const nativeSlow = new DelegateProbe("CPU", "CPU");
+  feed(nativeSlow, "CPU", 150, perDelegate);
+  const nativeGpu = feed(nativeSlow, "GPU", 45, perDelegate);
+  assert(nativeGpu.kind === "done" && nativeGpu.delegate === "GPU" && nativeGpu.remember, "Native: a clearly faster GPU replaces the CPU");
 
   const store = new Map<string, string>();
   const kv = {
@@ -550,7 +570,197 @@ const cameraChecks = (async () => {
   }
 })();
 
-Promise.all([liveEngineChecks, cameraChecks]).then(
+// ---------- native delegate per phone (a stand-in plugin) ----------
+const nativeDelegateChecks = (async () => {
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const per = PROBE.skip + PROBE.samples;
+  type D = "CPU" | "GPU";
+  /** The plugin's end: setDelegate calls wait until answered, oldest first; ok moves the model. */
+  const fakePhone = () => {
+    const kv = new Map<string, string>();
+    const store: KeyValueStore = {
+      getItem: (k) => kv.get(k) ?? null,
+      setItem: (k, v) => void kv.set(k, v),
+      removeItem: (k) => void kv.delete(k),
+    };
+    const calls: string[] = [];
+    const queue: Array<{ to: D; resolve: (answer: DelegateSwitch) => void }> = [];
+    let running: D = "CPU";
+    const switcher: DelegateSwitcher = {
+      setDelegate: (to, checkFrames) => {
+        calls.push(`${to}${checkFrames ? "+frames" : ""}`);
+        return new Promise((resolve) => queue.push({ to, resolve }));
+      },
+    };
+    const reply = (extra: Partial<DelegateSwitch> = {}) => {
+      const call = queue.shift();
+      if (!call) throw new Error("No setDelegate call to answer");
+      const ok = extra.ok ?? true;
+      if (ok) running = call.to;
+      call.resolve({ delegate: running, ok, ...extra });
+    };
+    return { store, calls, queue, switcher, reply, running: () => running };
+  };
+  type Phone = ReturnType<typeof fakePhone>;
+  /** `n` frames on whatever the stand-in runs, each `ms` long with `people` in view. */
+  const frames = (chooser: NativeDelegateChooser, phone: Phone, ms: number, n: number, people = 1, busy = false) => {
+    for (let i = 0; i < n; i++) chooser.report(phone.running(), ms, people, busy);
+  };
+  const quiet = { later: () => undefined };
+
+  {
+    const p = fakePhone();
+    const decided: string[] = [];
+    const c = new NativeDelegateChooser(p.switcher, "build-1", { onDecided: (d) => void decided.push(d) }, { store: p.store, ...quiet });
+    assert(c.first === "CPU" && c.timing, "Native: a phone not timed yet opens on the CPU and is timed");
+    frames(c, p, 150, per);
+    assert(p.calls.join() === "GPU+frames", "Native: a slow CPU has the GPU model built and checked");
+    assert(recallNativeDelegate("build-1", p.store)?.gpuTries === 1, "Native: the GPU try is counted before it starts");
+    frames(c, p, 150, 10);
+    assert(p.calls.length === 1, "Native: CPU frames while the GPU builds neither count nor ask again");
+    p.reply({ gapPx: 0.8, noisePx: 1.5, frames: 3, passed: 3 });
+    await settle();
+    frames(c, p, 45, per);
+    assert(decided.join() === "GPU", "Native: a GPU that agreed with the CPU and is clearly faster is kept");
+    const saved = recallNativeDelegate("build-1", p.store);
+    assert(
+      saved?.delegate === "GPU" && saved.ms?.CPU === 150 && saved.ms?.GPU === 45 && saved.check?.gapPx === 0.8 && !saved.gpuTries,
+      "Native: the answer, both timings and the check are remembered, and the try uncounted",
+    );
+    assert(p.calls.join() === "GPU+frames,GPU", "Native: once decided, frames stop being kept for a check");
+    p.reply();
+    await settle();
+    c.close();
+    const next = new NativeDelegateChooser(p.switcher, "build-1", {}, { store: p.store });
+    assert(next.first === "GPU" && !next.timing, "Native: the next screen opens on the remembered GPU without timing");
+    assert(new NativeDelegateChooser(p.switcher, "build-2", {}, { store: p.store, ...quiet }).timing, "Native: a system or app update times the phone again");
+  }
+  {
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "a36", {}, { store: p.store, ...quiet });
+    frames(c, p, 80, per);
+    p.reply();
+    await settle();
+    frames(c, p, 72, per);
+    assert(recallNativeDelegate("a36", p.store)?.delegate === "CPU", "Native: a GPU less than 15% faster loses to the CPU");
+    assert(p.calls.join() === "GPU+frames,CPU", "Native: the model goes back to the CPU, which frees the GPU");
+    p.reply();
+    await settle();
+    assert(p.running() === "CPU", "Native: the CPU runs after the GPU lost");
+  }
+  {
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "fast", {}, { store: p.store, ...quiet });
+    frames(c, p, 20, per);
+    assert(p.calls.join() === "CPU" && recallNativeDelegate("fast", p.store)?.delegate === "CPU", "Native: a fast CPU is kept without building a GPU model");
+  }
+  {
+    const p = fakePhone();
+    const said: string[] = [];
+    const c = new NativeDelegateChooser(p.switcher, "mali", { onDecided: (d, why) => void said.push(`${d} ${why}`) }, { store: p.store, ...quiet });
+    frames(c, p, 150, per);
+    p.reply({ ok: false, reason: "MISMATCH", message: "GPU landmarks differ", gapPx: 14, noisePx: 1.2, frames: 3, passed: 0 });
+    await settle();
+    const saved = recallNativeDelegate("mali", p.store);
+    assert(saved?.delegate === "CPU" && saved.check?.gapPx === 14 && /differ/.test(saved.why ?? ""), "Native: a GPU whose landmarks differ is not used on this phone");
+    assert(said.join() === "CPU GPU landmarks differ" && p.calls.join() === "GPU+frames,CPU", "Native: the CPU stays, and the reason is told");
+  }
+  {
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "small", {}, { store: p.store, ...quiet });
+    frames(c, p, 150, per);
+    p.reply({ ok: false, reason: "MEMORY" });
+    await settle();
+    const saved = recallNativeDelegate("small", p.store);
+    assert(!saved?.delegate && !saved?.gpuTries, "Native: no memory for the GPU leaves the CPU, nothing remembered, the try uncounted");
+    assert(!new NativeDelegateChooser(p.switcher, "small", {}, { store: p.store }).timing, "Native: the GPU is not built again until the app restarts");
+    resetNativeDelegateRun();
+  }
+  {
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "busy", {}, { store: p.store, ...quiet });
+    frames(c, p, 150, per);
+    frames(c, p, 150, 3, 1, true);
+    assert(p.calls.join() === "GPU+frames,CPU+frames", "Native: an attempt calls off a GPU model still being built");
+    p.reply({ ok: false, reason: "CANCELLED" });
+    p.reply();
+    await settle();
+    assert(recallNativeDelegate("busy", p.store)?.gpuTries === 0, "Native: a try called off is not counted");
+    frames(c, p, 150, 1);
+    assert(p.calls.join() === "GPU+frames,CPU+frames,GPU+frames", "Native: the GPU is asked for again between attempts");
+    for (let i = 1; i < GPU_REQUESTS; i++) {
+      frames(c, p, 150, 1, 1, true);
+      p.reply({ ok: false, reason: "CANCELLED" });
+      p.reply();
+      await settle();
+      frames(c, p, 150, 1);
+    }
+    assert(!c.timing && p.running() === "CPU", "Native: tries called off again and again leave the CPU for this screen");
+  }
+  {
+    const p = fakePhone();
+    for (let i = 0; i < GPU_TRIES; i++) {
+      const c = new NativeDelegateChooser(p.switcher, "crashy", {}, { store: p.store, ...quiet });
+      frames(c, p, 150, per);
+      // The app goes down while the GPU model is built: no answer, no close.
+      p.queue.splice(0);
+    }
+    const after = new NativeDelegateChooser(p.switcher, "crashy", {}, { store: p.store });
+    assert(after.first === "CPU" && !after.timing && recallNativeDelegate("crashy", p.store)?.delegate === "CPU", "Native: a GPU that took the app down twice is not tried again");
+  }
+  {
+    let t = 0;
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "closer", {}, { store: p.store, now: () => t, ...quiet });
+    frames(c, p, 150, per);
+    t += 500;
+    c.close();
+    p.queue.splice(0);
+    assert(recallNativeDelegate("closer", p.store)?.gpuTries === 0, "Native: closing the screen while frames come does not count the try");
+    const d = new NativeDelegateChooser(p.switcher, "closer", {}, { store: p.store, now: () => t, ...quiet });
+    frames(d, p, 150, per);
+    p.reply();
+    await settle();
+    frames(d, p, 45, 3);
+    t += 5000;
+    d.close();
+    assert(recallNativeDelegate("closer", p.store)?.gpuTries === 1, "Native: a GPU after which the frames stopped counts as a failed try");
+  }
+  {
+    const timers: Array<() => void> = [];
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "slow-build", {}, { store: p.store, later: (run) => void timers.push(run) });
+    frames(c, p, 150, per);
+    for (const run of timers) run();
+    assert(recallNativeDelegate("slow-build", p.store)?.delegate === "CPU", "Native: a GPU that takes too long to build and check is given up");
+    assert(p.calls.join() === "GPU+frames,CPU", "Native: the CPU call replaces a late GPU model in the plugin");
+  }
+  {
+    const p = fakePhone();
+    const c = new NativeDelegateChooser(p.switcher, "empty", {}, { store: p.store, ...quiet });
+    frames(c, p, 150, PROBE.skip + PROBE.maxFrames, 0);
+    assert(p.calls.join() === "GPU+frames", "Native: after a long wait with nobody in view, the GPU is asked for");
+    p.reply({ ok: false, reason: "NOBODY" });
+    await settle();
+    assert(c.timing && !recallNativeDelegate("empty", p.store)?.gpuTries, "Native: with nobody to check it with, the CPU is timed again");
+    frames(c, p, 150, per);
+    assert(p.calls.join() === "GPU+frames,GPU+frames", "Native: once somebody is in view, the GPU is tried");
+  }
+  {
+    const p = fakePhone();
+    p.store.setItem(NATIVE_DELEGATE_KEY, JSON.stringify({ id: "gone", delegate: "GPU", at: "" }));
+    const c = new NativeDelegateChooser(p.switcher, "gone", {}, { store: p.store });
+    assert(c.first === "GPU" && !c.timing, "Native: a remembered GPU opens the camera");
+    c.loadFailed("no GL");
+    assert(recallNativeDelegate("gone", p.store)?.delegate === "CPU", "Native: a remembered GPU that no longer loads leaves the CPU, remembered");
+    p.store.setItem(NATIVE_DELEGATE_KEY, "{oops");
+    assert(recallNativeDelegate("gone", p.store) === null, "Native: a damaged record is ignored");
+  }
+})();
+
+Promise.all([liveEngineChecks, cameraChecks, nativeDelegateChecks]).then(
   () => console.log("domain checks passed"),
   (error) => {
     console.error(error);
