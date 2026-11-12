@@ -11,14 +11,14 @@ capture screen and is off by default. It is built only into debug APKs, and only
   error card. The WebView's engines are freed when the native camera starts. Nothing reached the
   network. See "Measurements" and "Network".
 - Measured on a phone (Galaxy A36, mid-range, 11 Nov): Native CPU is the fastest path and the
-  screen stays smooth, but the lead is small during a recorded attempt. See "Phones". Still to
-  come: a budget phone, and a live athlete in front of the camera rather than a video on a screen.
-- **Not reachable from the session flow yet.** Since commit c0ac1eb (8 Nov),
-  `app/assess/session/page.tsx` opens `CaptureScreen` for height only. Sit-ups go through
-  `components/Recorder.tsx`, the older stack, which runs Full first and has its own rep counter.
-  The native path lives in `CaptureScreen`, so for now it is reached through the unlinked test
-  page `app/dev-capture/page.tsx`. To use it in the app, sit-ups must open `CaptureScreen` again.
-  That is a product decision, because it also changes the sit-up counter the app uses.
+  screen stays smooth, but the lead is small during a recorded attempt. On a budget phone (Galaxy
+  A17 5G, 11–12 Nov) the native path ran the model 2.7–3.7× faster than the WebView. See
+  "Phones". Still to come: a live athlete in front of the camera rather than a video on a screen.
+- **Reached from the session flow in debug builds.** Since commit 0e1d2bb (11 Nov) every filmed
+  test, sit-ups included, opens `CaptureScreen`, so the switch shows on the sit-ups camera screen.
+  `NATIVE_TESTS` in `lib/vision/nativePose.ts` is still sit-ups only. Between c0ac1eb (8 Nov) and
+  then, sit-ups went through `components/Recorder.tsx` and only the unlinked test page
+  `app/dev-capture/page.tsx` reached the native path.
 
 ## Why
 
@@ -354,6 +354,38 @@ video, video and sound, nothing):
 - The clip itself: 640×480 H.264 plus AAC, about 27 fps on average. About 12% of the frame gaps
   are one dropped frame, and two of 846 gaps were over 100 ms. CameraX shares one stream between
   the preview and the recorder on this phone (`StreamSharing` in logcat).
+
+**Galaxy A17 5G (SM-A176W), 11–12 Nov.** A budget phone: Exynos 1330 (2×2.4 + 6×2.0 GHz),
+Mali-G68 with two cores at 949 MHz, 4 GB, Android 16, WebView 138. Timings are the median model
+call on live camera frames, read from DevTools over adb.
+
+| Where | Path | Delegate | Model ms |
+|---|---|---|---|
+| Sit-ups camera screen | WebView | best of both | 140–174 |
+| Sit-ups camera screen | Native | CPU (XNNPACK) | 47–64 |
+| Height setup screen | WebView | GPU | 187–233 |
+| Height setup screen | WebView | CPU | 154–171 |
+| No camera, same frames | WebView | GPU | 50 |
+| No camera, same frames | WebView | CPU | 94 |
+
+Why the WebView is slow here, from experiments on the same phone:
+
+- **The GPU is shared with the camera preview.** MediaPipe's GPU path takes each frame as a
+  WebGL texture and ends with a blocking `glReadPixels`. Drawing the live `<video>` kept the GPU
+  98–100% busy (`/sys/kernel/gpu/gpu_busy`); hiding only the video dropped it to 0–19%. The same
+  model took 50 ms with no camera open and 187–233 ms behind the preview.
+- **The CPU path uses one core.** WebAssembly without threads: about 94 ms for Lite, plus about
+  40 ms waiting on the busy GPU to copy the frame in.
+- **Two-person tests run the detector on every frame.** The pose graph runs its person detector
+  whenever fewer people are tracked than `numPoses`. With `numPoses: 2` and one person in view
+  (sit-ups, 4×10 m), each frame costs both: GPU 53 → 84 ms, CPU 94 → 183 ms with no camera. With
+  nobody in view the detector alone costs about what tracking does, so the delegate probe in
+  `lib/vision/speed.ts` compares like with like.
+- **Page effects drawn over the camera.** The film grain (`body::before`, blended over the whole
+  page) and the backdrop blurs were redrawn on every camera frame. Turning them off took the CPU
+  delegate from 145 to 134 ms on the height setup screen.
+- **iPhones** have a much faster GPU and CPU, so the same GPU path reaches 20–30 fps there (the
+  rate seen in testing; not measured with these tools).
 
 The same pictures through both paths on the phone (`window.__dev.parity()`, the nine frames
 above, second of two passes):

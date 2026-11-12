@@ -175,6 +175,25 @@ export function nativePoseBuilt(): boolean {
   }
 }
 
+let leftover: Promise<void> | null = null;
+
+/**
+ * Stops a native camera an earlier page left running. When the WebView reloads, the old page's
+ * cleanup never runs and the plugin keeps the camera, so the next camera (native or the WebView's)
+ * fails as "busy in another app". Runs once per page; await it before opening any camera.
+ */
+export function releaseLeftoverCamera(): Promise<void> {
+  if (!leftover) {
+    leftover = nativePoseBuilt()
+      ? NativePose.stop().then(
+          () => undefined,
+          () => undefined,
+        )
+      : Promise.resolve();
+  }
+  return leftover;
+}
+
 /** The native path can run this test: live camera, a test it is wired for, a shell that has it. */
 export function nativePoseFor(code: string, source: "camera" | "file"): boolean {
   return source === "camera" && NATIVE_TESTS.has(code) && nativePoseBuilt();
@@ -307,6 +326,7 @@ export class NativeCamera {
     addStyles();
     document.documentElement.classList.add(ROOT_CLASS);
     try {
+      await releaseLeftoverCamera();
       await this.listen(NativePose.addListener("frame", (raw) => this.receive(raw)));
       await this.listen(NativePose.addListener("error", (error) => this.errorListener?.(error.message)));
       if (this.stopped) return;

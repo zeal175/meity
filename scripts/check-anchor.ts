@@ -143,6 +143,14 @@ for (const angle of [0, 90, 180, 270]) {
   for (let t = 0; t <= 1000; t += 20) still.push(t, flat);
   assert(still.restless(1000, 400) < 1e-6, "A still phone is not restless");
   assert(new OrientationTrack().restless(0, 400) === Infinity, "No samples: not known to be still");
+  // A slow turn as the browser reports it: a reading every 0.2°, 200 ms apart (1°/s). The two
+  // readings in the last 400 ms are only 0.2° apart, which alone passes for a steady phone; the
+  // reading in effect when the window began shows the real turn.
+  const slow = new OrientationTrack();
+  for (let t = 0; t <= 800; t += 200) slow.push(t, quatFromDeviceOrientation(0, t / 1000, 0));
+  near(slow.restless(950, 400), 0.4, 0.001, "A slow turn with sparse readings is measured from the reading in effect when the window began");
+  assert(slow.restless(950, 400) > ANCHOR.steadyDeg, "A slow turn with sparse readings is not taken for a steady phone");
+  near(slow.restless(1300, 400), 0, 1e-9, "Once a whole window passes without a reading, the phone is at rest");
 }
 
 // On its side the phone's gamma passes ±90, and the browser switches to the other set of angles for

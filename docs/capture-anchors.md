@@ -20,7 +20,10 @@ work the same way.
 2. **While the phone turns**, each mark is moved by the rotation alone. A turn moves an image
    point by `K R K⁻¹` whatever its distance from the phone. `K` comes from the lens estimate
    `HEIGHT.focalPerLongSide`, and `R` from the change in orientation since the tap, with the
-   axes swapped to match the screen orientation. Only the rear camera is followed.
+   axes swapped to match the screen orientation. Only the rear camera is followed. The estimate
+   assumes the whole picture: until 12 Nov, height on Android got a 1280×960 band cut from the
+   middle of the upright picture, which made the real focal length a third longer than `K` said
+   (see `raiseResolution` in `lib/vision/frames.ts`).
 3. **When the phone settles** (under 0.3° of change for 400 ms), each textured mark is searched
    for within 18 px of its predicted spot by normalized cross-correlation. A match must score at
    least 0.8 and beat the best match elsewhere by 0.1. The search always uses the crop from the
@@ -33,6 +36,12 @@ work the same way.
    guard can tell whether the phone moved even when the marks are plain or hidden.
 
 ### Guard during an attempt
+
+Start waits up to 2 s for the phone to be steady: under 0.2° of turn over 400 ms, the limit the
+"Phone steady" chip uses. A slow turn therefore does not carry into the attempt. The turn is
+measured from the reading in effect 400 ms earlier, not only from the readings inside those
+400 ms: the browser sends a reading only when an angle changes by 0.1° or more, and a busy page
+gets them late, so a slow turn can leave just one or two readings in the window.
 
 Once the attempt starts the marks are fixed. The attempt stops, and nothing is saved, if either:
 
@@ -78,8 +87,9 @@ likely to need changing after phone tests.
 | `minTexture` | 18 | Least corner strength for a mark to be found again by picture |
 | `minScore`, `minMargin` | 0.8, 0.1 | A match must be this good, and this much better than the next best |
 | `relockRadius` | 18 px | Search radius around the sensors' prediction |
-| `settleDeg`, `settleMs` | 0.3°, 400 ms | When the phone counts as settled |
-| `settleWaitMs` | 2 s | How long Start waits for the phone to settle |
+| `settleDeg`, `settleMs` | 0.3°, 400 ms | When the phone counts as settled, for the picture search |
+| `steadyDeg` | 0.2° (over 400 ms) | The "Phone steady" chip, and how still the phone must be for Start |
+| `settleWaitMs` | 2 s | How long Start waits for the phone to be steady |
 
 ## To measure on a phone
 

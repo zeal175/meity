@@ -25,6 +25,7 @@ import { bandFor, midParentalHeight, nextTest, percentileRank, resultIndex, stan
 import { loadSample } from "../lib/sample";
 import { athleteSummary, attemptsFor, canCapture, consentFor } from "../lib/select";
 import { DELEGATE_KEY, DelegateProbe, forgetDelegate, median, PROBE, recallDelegate, rememberDelegate } from "../lib/vision/speed";
+import { raiseResolution } from "../lib/vision/frames";
 import type { PoseEngine } from "../lib/vision/runtime";
 import { FAILS_TO_REPLACE, LiveEngine, type EngineSource } from "../components/capture/liveEngine";
 import {
@@ -497,7 +498,59 @@ assert(
   "A storage error with its cause is translated sentence by sentence",
 );
 
-liveEngineChecks.then(
+// ---------- sharper camera mode (stand-in camera tracks) ----------
+// Each stand-in gives, for a request, the size a real phone gave: Chrome on Android (SM-A176W, in
+// portrait) swaps a request to the camera's own landscape modes, then reports the turned size.
+const cameraChecks = (async () => {
+  type Size = { width: number; height: number };
+  const track = (start: Size, answer: (asked: Size) => Size) => {
+    let settings = { ...start };
+    const asked: Size[] = [];
+    const t = {
+      getSettings: () => ({ ...settings }),
+      applyConstraints: (c: { width: { ideal: number }; height: { ideal: number } }) => {
+        const size = { width: c.width.ideal, height: c.height.ideal };
+        asked.push(size);
+        settings = answer(size);
+        return Promise.resolve();
+      },
+    };
+    return { stream: { getVideoTracks: () => [t] } as unknown as MediaStream, asked, settings: () => settings };
+  };
+  const androidPortrait = (asked: Size): Size => ({ width: asked.height, height: asked.width });
+  {
+    const cam = track({ width: 480, height: 640 }, androidPortrait);
+    const got = await raiseResolution(cam.stream, 1280);
+    assert(
+      got?.width === 960 && got.height === 1280 && cam.asked.length === 2,
+      "Android in portrait: a 1280×960 band is refused and the swapped request gives the whole upright picture at 960×1280",
+    );
+  }
+  {
+    const cam = track({ width: 640, height: 480 }, (asked) => asked);
+    const got = await raiseResolution(cam.stream, 1280);
+    assert(got?.width === 1280 && got.height === 960 && cam.asked.length === 1, "A camera that gives what is asked keeps the first answer");
+  }
+  {
+    const cam = track({ width: 480, height: 640 }, () => ({ width: 960, height: 443 }));
+    const got = await raiseResolution(cam.stream, 1280);
+    assert(got === null && cam.asked.length === 4, "Odd modes are refused both ways round, and the old size is asked for again");
+  }
+  {
+    // Refused both ways; the old size asked for as reported comes back as a band, so it is asked for swapped.
+    let n = 0;
+    const cam = track({ width: 480, height: 640 }, (asked) => (++n <= 2 ? { width: 1088, height: 1088 } : androidPortrait(asked)));
+    const got = await raiseResolution(cam.stream, 1280);
+    const end = cam.settings();
+    assert(got === null && end.width === 480 && end.height === 640, "Undoing ends on the old upright size, not a 640×480 band");
+  }
+  {
+    const cam = track({ width: 960, height: 1280 }, androidPortrait);
+    assert((await raiseResolution(cam.stream, 1280)) === null && cam.asked.length === 0, "A camera already this sharp is left alone");
+  }
+})();
+
+Promise.all([liveEngineChecks, cameraChecks]).then(
   () => console.log("domain checks passed"),
   (error) => {
     console.error(error);
