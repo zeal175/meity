@@ -22,7 +22,7 @@ Where the two disagree, the handbook is followed:
 | Requirement | Where | Status |
 |---|---|---|
 | All 10 tests digitised, in handbook order | `lib/domain.ts` `PROTOCOLS`, `lib/tests/`, `components/capture/`. The seven filmed tests share `CaptureScreen`, and the 800 m uses the lap timer. | Implemented |
-| Fully offline on basic Android phones | Local MediaPipe assets (`lib/vision/runtime.ts`, `scripts/sync-mediapipe.mjs`). Lite model live, Full only for still reads. CPU delegate on low-end phones. | Implemented. Airplane-mode run on a phone pending (see `docs/mobile-build.md`). |
+| Fully offline on basic Android phones | Local MediaPipe assets (`lib/vision/runtime.ts`, `scripts/sync-mediapipe.mjs`). Lite model live, Full only for still reads. CPU delegate on low-end phones. On Android the `NativePose` plugin runs the same `.task` files from the APK (`lib/vision/nativePose.ts`, `android/app/src/nativePose/`), with the WebView as fallback. | Implemented. Airplane-mode run on a phone pending (see `docs/mobile-build.md`). |
 | Height within ±1 cm | `lib/tests/height.ts`: wall marks, person mask, median of about 20 frames, parallax correction | Synthetic only (±0.6 cm) |
 | Jumps within ±2 cm | `lib/tests/vjump.ts`, `lib/tests/bjump.ts` | Synthetic only. Vertical jump ±1.5 cm at 60 fps and ±2 cm at 30 fps. Broad jump ±2 cm from the mask. |
 | Sit-up accuracy ≥ 95% | `lib/tests/situps.ts`, with the handbook's three fouls and partner rejection, counted at the elbow–knee touch | Synthetic only (exact in every scenario) |
@@ -43,7 +43,7 @@ Where the two disagree, the handbook is followed:
 | 720p MP4 evidence per attempt | `lib/media.ts` `startClip` (MP4/H.264 first, WebM fallback), spoken announcement, key frame stills | Implemented. MP4 depends on the phone's WebView. |
 | Geo-tag and timestamp per attempt | `lib/geo.ts`, attempt `geo`, shown on the reports and card | Implemented |
 | Consent, guardian for minors, audit trail | `lib/actions.ts`, athlete page consent panel, Privacy screen | Implemented |
-| No data leaves the phone | No upload code. CSP `connect-src 'self'` also blocks MediaPipe's built-in telemetry. | Implemented |
+| No data leaves the phone | No upload code. CSP `connect-src 'self'` also blocks MediaPipe's built-in telemetry. On the native path the plugin's manifest overlay and network security config block it (`android/app/src/nativePose/`). | Implemented. On an OPPO CPH1823 (12 Nov) the app opened no network socket in a full session of native camera tests. |
 | Android APK | `android/` with the `Station` plugin and permissions | Implemented |
 | iOS build | `ios/` with the plugin in `SceneDelegate.swift` | Written, not compiled (no Mac) |
 | APAAR, Aadhaar or NSRS login, backend sync, district dashboards | None | Not in this build |

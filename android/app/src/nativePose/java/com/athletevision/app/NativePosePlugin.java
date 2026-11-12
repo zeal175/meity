@@ -2,6 +2,7 @@ package com.athletevision.app;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -82,28 +83,33 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 
 /**
- * Pose tracking in native code: a prototype behind the capture screen's engine switch
- * (docs/native-pose.md). Only debug builds with nativePose=true include it.
+ * Pose tracking in native code for the camera tests on Android (docs/native-pose.md). Builds
+ * with nativePose=true include it, release builds too.
  *
  * The WebView runs MediaPipe as single-threaded WASM, so budget phones are CPU-bound. This plugin
  * runs the same MediaPipe release (tasks-vision 1.2.2, the npm package's version) on the same
  * .task models from the app's web assets, on XNNPACK threads or the GPU delegate.
  *
  * CameraX owns the camera. Its preview is a TextureView behind the transparent WebView. Each
- * analysis frame (640×480 RGBA, turned upright by CameraX) goes to PoseLandmarker in VIDEO mode
- * on one worker thread. "Keep only the latest" drops frames while the model is busy. Results
- * reach JS as "frame" events: keypoints in pixels of the upright frame with
- * min(visibility, presence), the same numbers lib/vision/runtime.ts makes, plus the capture time
- * and the time the model took. lib/vision/nativePose.ts turns them into the frames the analyzers
- * already read.
+ * analysis frame (640×480 RGBA, 1280×960 for height, turned upright by CameraX) goes to
+ * PoseLandmarker in VIDEO mode on one worker thread. "Keep only the latest" drops frames while
+ * the model is busy. Results reach JS as "frame" events: keypoints in pixels of the upright frame
+ * with min(visibility, presence), the same numbers lib/vision/runtime.ts makes, plus the capture
+ * time and the time the model took. lib/vision/nativePose.ts turns them into the frames the
+ * analyzers already read.
  *
- * Sit-ups also get the WebView path's closer look (lib/vision/zoom.ts): JS plans a square, and
- * this plugin runs it on the same frame as the full-frame model, so both paths see the same
- * pixels at the same moment.
+ * What else JS reads from the camera comes from the same frames, so it matches the poses:
+ * - the closer look for sit-ups (lib/vision/zoom.ts): JS plans a square, and this plugin runs it
+ *   on the frame the full-frame model reads;
+ * - precise looks (Full model plus the person mask, height, sit and reach, broad jump), run on
+ *   the next frame after JS asks and sent with that frame;
+ * - grey copies for the marks that follow the phone (lib/vision/anchor.ts), on request;
+ * - motion blobs (sprint, medicine ball), the light reading, and the evidence-still ring.
  */
 @CapacitorPlugin(
     name = "NativePose",
@@ -124,6 +130,19 @@ public class NativePosePlugin extends Plugin {
     private static final int CLIP_VIDEO_BPS = 2_500_000;
     /** What the live model reads. It looks at a 256 px crop of the person, so more only costs copying. */
     private static final Size ANALYSIS_SIZE = new Size(640, 480);
+    /**
+     * Height reads the top of the head against the wall marks at full resolution, and the WebView
+     * path asks for a 1280 px mode for it too (lib/vision/frames.ts raiseResolution).
+     */
+    private static final Size SHARP_ANALYSIS_SIZE = new Size(1280, 960);
+    /** Grey copies for the marks: lib/vision/anchor.ts works on 640 px (ANCHOR.workLongSide). */
+    private static final int GREY_LONG_SIDE = 640;
+    /** Evidence-still ring frames, as on the WebView path (RING_LONG_SIDE in CaptureScreen). */
+    private static final int RING_LONG_SIDE = 640;
+    /** What the full model gets in a precise look (PRECISE_SIDE in components/capture/precise.ts). */
+    private static final int PRECISE_SIDE = 512;
+    /** Most blobs sent per frame; more only happens with a shaking phone. */
+    private static final int MOTION_BLOBS = 64;
     /** The preview only has to look sharp under the overlay. */
     private static final Size PREVIEW_SIZE = new Size(1280, 960);
     private static final long STATS_EVERY_NS = 2_000_000_000L;
@@ -141,11 +160,34 @@ public class NativePosePlugin extends Plugin {
     private volatile boolean motionOn = false;
     private volatile int ringLimit = 0;
     private volatile long ringGapNs = 30_000_000L;
+    /** Evidence frames are kept only during an attempt (setRing), as on the WebView path. */
+    private volatile boolean ringOn = false;
+    private volatile Size analysisSize = ANALYSIS_SIZE;
+    /** No pose model this session: sprint reads motion only. */
+    private volatile boolean noModel = false;
+    /** Load the full model with the live one, so the first precise look does not stall an attempt. */
+    private volatile boolean preciseWanted = false;
+    /** The next analysed frame carries a grey copy (askGrey). */
+    private final AtomicBoolean greyAsked = new AtomicBoolean(false);
+    /** The precise look to run on the next analysed frame (precise). */
+    private final AtomicReference<PreciseAsk> preciseAsk = new AtomicReference<>(null);
 
     /** Grey difference for sprint and medicine-ball tests. Sit-ups leaves it off. */
-    private final NativeMotion motionSensor = new NativeMotion(224, 20);
+    private final NativeMotion motionSensor = new NativeMotion(224, 20, MOTION_BLOBS);
     private final ArrayDeque<RingShot> ring = new ArrayDeque<>();
     private long lastRingNs = 0;
+    private final Rect ringTo = new Rect();
+
+    // Worker thread: grey copies and precise-look input, reused between frames.
+    private Bitmap greySmall;
+    private Canvas greyCanvas;
+    private int[] greyPixels;
+    private byte[] greyBytes;
+    private final Rect greyTo = new Rect();
+    private Bitmap preciseInput;
+    private Canvas preciseCanvas;
+    private final Rect preciseFrom = new Rect();
+    private final Rect preciseTo = new Rect();
 
     /** The square JS wants looked at closer (setZoom), read by the worker on every frame. */
     private final AtomicReference<ZoomAsk> zoomAsk = new AtomicReference<>(null);
@@ -221,14 +263,17 @@ public class NativePosePlugin extends Plugin {
         out.put("available", true);
         out.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "");
         out.put("cores", Runtime.getRuntime().availableProcessors());
+        // Debug builds show the capture screen's engine switch; release builds do not.
+        out.put("debug", (getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         call.resolve(out);
     }
 
     /**
      * Opens the camera and the live model. Options: facing ("environment" | "user"), model
-     * ("lite" | "full"), delegate ("CPU" | "GPU"), numPoses, minDetection, minPresence,
+     * ("lite" | "full" | "none"), delegate ("CPU" | "GPU"), numPoses, minDetection, minPresence,
      * minTracking, maxFps (0 = every frame), rect ({ x, y, width, height, dpr } in CSS pixels),
-     * zoom (load the closer-look models now), clip (bind VideoCapture so startClip can record),
+     * analysisLong (1280 for a sharper analysis frame, else 640), zoom (load the closer-look models
+     * now), precise (load the full model now), clip (bind VideoCapture so startClip can record),
      * motion, keyFrames, keyFrameGapMs.
      */
     @PluginMethod
@@ -250,7 +295,11 @@ public class NativePosePlugin extends Plugin {
     }
 
     private void startNow(PluginCall call) {
-        final String model = "full".equals(call.getString("model")) ? "full" : "lite";
+        final String asked = call.getString("model");
+        final boolean none = "none".equals(asked);
+        final String model = "full".equals(asked) ? "full" : "lite";
+        final Size analysisWanted = call.getInt("analysisLong", 640) >= 1000 ? SHARP_ANALYSIS_SIZE : ANALYSIS_SIZE;
+        final boolean precise = flag(call, "precise");
         final boolean gpu = "GPU".equalsIgnoreCase(call.getString("delegate", "CPU"));
         final int numPoses = Math.max(1, Math.min(4, call.getInt("numPoses", 1)));
         final float minDetection = call.getFloat("minDetection", 0.45f);
@@ -269,9 +318,15 @@ public class NativePosePlugin extends Plugin {
             motionOn = motion;
             ringLimit = keyFrames;
             ringGapNs = (long) (Math.max(1, gapMs) * 1_000_000L);
+            ringOn = false;
             unbindCamera();
-            zoomWanted = zoom;
+            zoomWanted = zoom && !none;
             zoomAsk.set(null);
+            noModel = none;
+            preciseWanted = precise && !none;
+            preciseAsk.set(null);
+            greyAsked.set(false);
+            analysisSize = analysisWanted;
             clipWanted = clip;
             minGapNs = fps > 0 ? (long) (1e9 / fps) : 0;
             worker.execute(() -> {
@@ -290,7 +345,7 @@ public class NativePosePlugin extends Plugin {
                     }
                     try {
                         showPreview(rect);
-                        bindCamera(id, front, call, model, delegate);
+                        bindCamera(id, front, call, none ? "none" : model, delegate);
                     } catch (Throwable error) {
                         Log.e(TAG, "camera", error);
                         teardownViews();
@@ -306,13 +361,38 @@ public class NativePosePlugin extends Plugin {
         main.post(() -> {
             ++session;
             zoomAsk.set(null);
+            preciseAsk.set(null);
+            greyAsked.set(false);
+            ringOn = false;
             unbindCamera();
             teardownViews();
             worker.execute(() -> {
                 closeLive();
                 closeStillModels();
+                clearRing();
                 call.resolve();
             });
+        });
+    }
+
+    /** The next analysed frame carries a grey copy at 640 px, for finding the marks again. */
+    @PluginMethod
+    public void askGrey(PluginCall call) {
+        greyAsked.set(true);
+        call.resolve();
+    }
+
+    /**
+     * { on }: keep evidence frames from now on (an attempt began; the ring starts empty), or stop
+     * keeping them. Run in order with the frames, so no frame from before the attempt is kept.
+     */
+    @PluginMethod
+    public void setRing(PluginCall call) {
+        final boolean on = flag(call, "on");
+        worker.execute(() -> {
+            if (on && !ringOn) clearRing();
+            ringOn = on;
+            call.resolve();
         });
     }
 
@@ -354,31 +434,35 @@ public class NativePosePlugin extends Plugin {
 
     /**
      * A JPEG (base64). With no rectangle, the newest analysed frame (the evidence still). With
-     * viewX/viewY/viewW/viewH in CSS pixels, that square of the preview under the finger.
+     * frameX/frameY/frameW/frameH in analysis-frame pixels, that part of the newest frame, and
+     * where it starts ({ x, y }): the marking loupe, which on the WebView path magnifies the
+     * <video>'s own frame.
      */
     @PluginMethod
     public void snapshot(PluginCall call) {
         final int quality = Math.max(40, Math.min(95, call.getInt("quality", 85)));
-        final double viewW = call.getDouble("viewW", 0.0);
-        if (viewW > 0) {
-            final double viewX = call.getDouble("viewX", 0.0);
-            final double viewY = call.getDouble("viewY", 0.0);
-            final double viewH = call.getDouble("viewH", viewW);
-            final double dpr = call.getDouble("dpr", (double) getContext().getResources().getDisplayMetrics().density);
-            main.post(() -> {
-                TextureView view = textureView;
-                Bitmap preview = view == null ? null : view.getBitmap();
-                if (preview == null) {
-                    call.reject("No preview yet.", "NO_FRAME");
+        final JSObject asked = call.getData();
+        final double frameW = asked.optDouble("frameW", 0.0);
+        if (frameW > 0) {
+            final double frameX = asked.optDouble("frameX", 0.0);
+            final double frameY = asked.optDouble("frameY", 0.0);
+            final double frameH = asked.optDouble("frameH", frameW);
+            worker.execute(() -> {
+                Bitmap src = frame;
+                if (src == null || src.isRecycled()) {
+                    call.reject("No camera frame yet.", "NO_FRAME");
                     return;
                 }
-                int x = clampInt((int) Math.round(viewX * dpr), 0, preview.getWidth() - 1);
-                int y = clampInt((int) Math.round(viewY * dpr), 0, preview.getHeight() - 1);
-                int w = clampInt((int) Math.round(viewW * dpr), 1, preview.getWidth() - x);
-                int h = clampInt((int) Math.round(viewH * dpr), 1, preview.getHeight() - y);
-                Bitmap crop = Bitmap.createBitmap(preview, x, y, w, h);
-                resolveJpeg(call, crop, quality, 0);
+                int x = clampInt((int) Math.floor(frameX), 0, src.getWidth() - 1);
+                int y = clampInt((int) Math.floor(frameY), 0, src.getHeight() - 1);
+                int w = clampInt((int) Math.ceil(frameX + frameW) - x, 1, src.getWidth() - x);
+                int h = clampInt((int) Math.ceil(frameY + frameH) - y, 1, src.getHeight() - y);
+                Bitmap crop = Bitmap.createBitmap(src, x, y, w, h);
+                JSObject out = jpegOf(crop, quality, frameCaptureNs / 1e6);
                 crop.recycle();
+                out.put("x", x);
+                out.put("y", y);
+                call.resolve(out);
             });
             return;
         }
@@ -393,86 +477,37 @@ public class NativePosePlugin extends Plugin {
     }
 
     /**
-     * Full model plus the person mask on a crop of the latest frame, and an 8-bit grey patch.
-     * { x, y, w, h, greyX, greyY, greyW, greyH } in analysis-frame pixels. greyW 0 skips the patch.
+     * A precise look on the next analysed frame: the full model plus the person mask on a crop,
+     * and 8-bit grey pixels of a second rectangle. { x, y, w, h, greyX, greyY, greyW, greyH } in
+     * analysis-frame pixels (greyW 0 skips the grey), and { cx, cy }, the tracked athlete's centre,
+     * to pick that person when the model finds two. The result rides on that frame's event as
+     * "precise", so the analyzer reads it with the same frame's poses, as on the WebView path. A
+     * newer ask replaces one that has not run yet.
      */
     @PluginMethod
     public void precise(PluginCall call) {
-        final int x = call.getInt("x", 0);
-        final int y = call.getInt("y", 0);
-        final int w = call.getInt("w", 0);
-        final int h = call.getInt("h", 0);
-        final int greyX = call.getInt("greyX", 0);
-        final int greyY = call.getInt("greyY", 0);
-        final int greyW = call.getInt("greyW", 0);
-        final int greyH = call.getInt("greyH", 0);
-        final int id = session;
-        worker.execute(() -> {
-            Bitmap scaled = null;
-            try {
-                if (id != session) {
-                    call.reject("Stopped.", "STOPPED");
-                    return;
-                }
-                Bitmap src = frame;
-                if (src == null || src.isRecycled() || w < 8 || h < 8) {
-                    call.reject("No camera frame yet.", "NO_FRAME");
-                    return;
-                }
-                int left = clampInt(x, 0, src.getWidth() - 1);
-                int top = clampInt(y, 0, src.getHeight() - 1);
-                int cw = Math.min(w, src.getWidth() - left);
-                int ch = Math.min(h, src.getHeight() - top);
-                float k = Math.min(1f, 512f / Math.max(cw, ch));
-                int sw = Math.max(1, Math.round(cw * k));
-                int sh = Math.max(1, Math.round(ch * k));
-                Bitmap crop = Bitmap.createBitmap(src, left, top, cw, ch);
-                scaled = (sw == cw && sh == ch) ? crop : Bitmap.createScaledBitmap(crop, sw, sh, true);
-                if (scaled != crop) crop.recycle();
-                boolean gpu = "GPU".equals(liveDelegate);
-                if (preciseStill == null) {
-                    preciseStill = makeLandmarker("full", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
-                }
-                long began = SystemClock.elapsedRealtimeNanos();
-                PoseLandmarkerResult result = preciseStill.detect(new BitmapImageBuilder(scaled).build());
-                double ms = (SystemClock.elapsedRealtimeNanos() - began) / 1e6;
-                JSObject out = new JSObject();
-                out.put("inferMs", round(ms, 10));
-                out.put("width", src.getWidth());
-                out.put("height", src.getHeight());
-                out.put("poses", posesJson(result, cw, ch, left, top));
-                out.put("mask", maskBytes(result));
-                out.put("maskW", sw);
-                out.put("maskH", sh);
-                out.put("cropX", left);
-                out.put("cropY", top);
-                out.put("cropW", cw);
-                out.put("cropH", ch);
-                if (greyW > 0 && greyH > 0) {
-                    int gx = clampInt(greyX, 0, src.getWidth() - 1);
-                    int gy = clampInt(greyY, 0, src.getHeight() - 1);
-                    int gw = Math.min(greyW, src.getWidth() - gx);
-                    int gh = Math.min(greyH, src.getHeight() - gy);
-                    out.put("grey", greyBytes(src, gx, gy, gw, gh));
-                    out.put("greyX", gx);
-                    out.put("greyY", gy);
-                    out.put("greyW", gw);
-                    out.put("greyH", gh);
-                }
-                call.resolve(out);
-            } catch (Throwable error) {
-                Log.e(TAG, "precise", error);
-                call.reject("Precise look failed: " + error.getMessage(), "DETECT");
-            } finally {
-                if (scaled != null) scaled.recycle();
-            }
-        });
+        PreciseAsk ask = new PreciseAsk(
+            call.getInt("x", 0),
+            call.getInt("y", 0),
+            call.getInt("w", 0),
+            call.getInt("h", 0),
+            call.getInt("greyX", 0),
+            call.getInt("greyY", 0),
+            call.getInt("greyW", 0),
+            call.getInt("greyH", 0),
+            call.getDouble("cx", Double.NaN),
+            call.getDouble("cy", Double.NaN)
+        );
+        preciseAsk.set(ask);
+        call.resolve();
     }
 
     /** The ring frame nearest this capture time (elapsedRealtime ms), or a reject when none is close. */
     @PluginMethod
     public void keyFrame(PluginCall call) {
-        final double target = call.getDouble("captureRt", -1.0);
+        // optDouble takes any number: after 25 days of uptime a whole millisecond count is a Long,
+        // which getDouble would not read.
+        final double target = call.getData().optDouble("captureRt", -1.0);
         worker.execute(() -> {
             RingShot best = null;
             double bestGap = 400;
@@ -483,16 +518,11 @@ public class NativePosePlugin extends Plugin {
                     best = shot;
                 }
             }
-            if (best == null) {
+            if (best == null || best.bitmap == null || best.bitmap.isRecycled()) {
                 call.reject("No key frame near that time.", "NO_FRAME");
                 return;
             }
-            JSObject data = new JSObject();
-            data.put("data", Base64.encodeToString(best.jpeg, Base64.NO_WRAP));
-            data.put("width", best.w);
-            data.put("height", best.h);
-            data.put("captureRt", best.captureRtMs);
-            call.resolve(data);
+            call.resolve(jpegOf(best.bitmap, 85, best.captureRtMs));
         });
     }
 
@@ -629,6 +659,7 @@ public class NativePosePlugin extends Plugin {
             worker.execute(() -> {
                 closeLive();
                 closeStillModels();
+                clearRing();
                 for (PoseLandmarker still : stills.values()) closeQuietly(still);
                 stills.clear();
                 models.clear();
@@ -644,16 +675,21 @@ public class NativePosePlugin extends Plugin {
         closeLive();
         closeStillModels();
         motionSensor.reset();
-        ring.clear();
-        lastRingNs = 0;
+        clearRing();
         followTurn = 0;
-        live = makeLandmarker(model, gpu, RunningMode.VIDEO, numPoses, minDetection, minPresence, minTracking, false);
         liveDelegate = gpu ? "GPU" : "CPU";
+        // Sprint reads motion only: no model, and frames still come for the motion and the light.
+        live = noModel ? null : makeLandmarker(model, gpu, RunningMode.VIDEO, numPoses, minDetection, minPresence, minTracking, false);
         if (zoomWanted) {
             // Loaded now, as the WebView path does, so the first closer look does not stall a frame.
             // Two poses and 0.45 everywhere: lib/vision/runtime.ts's settings for the zoom engines.
             cropFollow = makeLandmarker("lite", gpu, RunningMode.VIDEO, 2, 0.45f, 0.45f, 0.45f, false);
             cropSearch = makeLandmarker("lite", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, false);
+        }
+        if (preciseWanted) {
+            // Loading the full model takes about a second on a budget phone: done now, not in the
+            // middle of an attempt. The WebView path's settings (CaptureScreen ensurePrecise).
+            preciseStill = makeLandmarker("full", gpu, RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
         }
         lastCaptureNs = 0;
         lastVideoMs = -1;
@@ -723,6 +759,18 @@ public class NativePosePlugin extends Plugin {
             frame = null;
         }
         packed = null;
+        if (greySmall != null) {
+            greySmall.recycle();
+            greySmall = null;
+            greyCanvas = null;
+        }
+        greyPixels = null;
+        greyBytes = null;
+        if (preciseInput != null) {
+            preciseInput.recycle();
+            preciseInput = null;
+            preciseCanvas = null;
+        }
     }
 
     private static void closeQuietly(PoseLandmarker landmarker) {
@@ -740,7 +788,7 @@ public class NativePosePlugin extends Plugin {
         boolean open = true;
         try {
             PoseLandmarker model = live;
-            if (id != session || model == null) return;
+            if (id != session || (model == null && !noModel)) return;
             long captureNs = image.getImageInfo().getTimestamp();
             long gap = minGapNs;
             if (gap > 0 && lastCaptureNs != 0 && captureNs > lastCaptureNs && captureNs - lastCaptureNs < gap - PACE_SLACK_NS) return;
@@ -765,23 +813,28 @@ public class NativePosePlugin extends Plugin {
             if (!following) followTurn = 0;
             // While following, the full frame (the partner, a second athlete) runs on every third
             // frame, as on the WebView path, to keep the cost near one inference a frame.
-            boolean full = !following || followTurn++ % 3 == 0;
+            boolean full = model != null && (!following || followTurn++ % 3 == 0);
             long ran = SystemClock.elapsedRealtimeNanos();
             PoseLandmarkerResult result = full ? model.detectForVideo(new BitmapImageBuilder(frame).build(), videoMs) : null;
             long done = SystemClock.elapsedRealtimeNanos();
-            JSObject zoom = ask != null ? lookCloser(ask, w, h, videoMs) : null;
+            JSObject zoom = ask != null && model != null ? lookCloser(ask, w, h, videoMs) : null;
             long looked = SystemClock.elapsedRealtimeNanos();
             frameCaptureNs = captureRtNs;
+            // The precise look JS asked for, on this frame: read with these poses, as on the WebView path.
+            PreciseAsk preciseNow = model != null ? preciseAsk.getAndSet(null) : null;
+            JSObject precise = preciseNow != null ? preciseOn(frame, preciseNow) : null;
+            JSObject grey = greyAsked.getAndSet(false) ? greyOf(frame) : null;
             JSObject motion = null;
             if (motionOn && frame != null) motion = motionSensor.sample(frame, 6);
-            if (ringLimit > 0 && frame != null && (lastRingNs == 0 || captureNs - lastRingNs >= ringGapNs)) {
+            if (ringOn && ringLimit > 0 && frame != null && (lastRingNs == 0 || captureNs - lastRingNs >= ringGapNs)) {
                 lastRingNs = captureNs;
                 pushRing(frame, captureRtNs);
             }
             double prepMs = (ran - began) / 1e6;
             double fullMs = (done - ran) / 1e6;
             double zoomMs = (looked - done) / 1e6;
-            emitFrame(id, result, w, h, captureRtNs, prepMs, fullMs, zoomMs, cameraMs, luma, motion, zoom);
+            double workMs = (SystemClock.elapsedRealtimeNanos() - began) / 1e6;
+            emitFrame(id, result, w, h, captureRtNs, prepMs, fullMs, zoomMs, workMs, cameraMs, luma, motion, zoom, precise, grey);
             stats(prepMs, fullMs + zoomMs, w, h, looked);
         } catch (Throwable error) {
             reportError(id, error);
@@ -878,6 +931,148 @@ public class NativePosePlugin extends Plugin {
         }
     }
 
+    /**
+     * The precise look on this frame, as components/capture/precise.ts preciseLook does it: the
+     * crop drawn at PRECISE_SIDE px at most (bilinear), the full model with masks, the person
+     * nearest the tracked athlete and that person's mask, and full-resolution grey pixels of the
+     * asked rectangle. Every ask gets an answer, so JS knows it can ask again: { failed: true } when
+     * there was nothing to look at or the model threw.
+     */
+    private JSObject preciseOn(Bitmap src, PreciseAsk ask) {
+        JSObject out = new JSObject();
+        try {
+            int fw = src == null || src.isRecycled() ? 0 : src.getWidth();
+            int fh = fw == 0 ? 0 : src.getHeight();
+            int left = clampInt(ask.x, 0, fw - 1);
+            int top = clampInt(ask.y, 0, fh - 1);
+            int cw = Math.min(ask.w, fw - left);
+            int ch = Math.min(ask.h, fh - top);
+            if (fw == 0 || cw < 8 || ch < 8) {
+                out.put("failed", true);
+                return out;
+            }
+            if (preciseStill == null) {
+                preciseStill = makeLandmarker("full", "GPU".equals(liveDelegate), RunningMode.IMAGE, 2, 0.45f, 0.45f, 0.45f, true);
+            }
+            double k = Math.min(1.0, PRECISE_SIDE / (double) Math.max(cw, ch));
+            int sw = Math.max(1, (int) Math.round(cw * k));
+            int sh = Math.max(1, (int) Math.round(ch * k));
+            if (preciseInput == null || preciseInput.getWidth() != sw || preciseInput.getHeight() != sh) {
+                if (preciseInput != null) preciseInput.recycle();
+                preciseInput = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+                preciseCanvas = new Canvas(preciseInput);
+            }
+            preciseFrom.set(left, top, left + cw, top + ch);
+            preciseTo.set(0, 0, sw, sh);
+            preciseCanvas.drawBitmap(src, preciseFrom, preciseTo, cropPaint);
+            long began = SystemClock.elapsedRealtimeNanos();
+            PoseLandmarkerResult result = preciseStill.detect(new BitmapImageBuilder(preciseInput).build());
+            double ms = (SystemClock.elapsedRealtimeNanos() - began) / 1e6;
+            out.put("inferMs", round(ms, 10));
+            JSArray poses = posesJson(result, cw, ch, left, top);
+            int index = nearestPose(result, cw, ch, left, top, ask.cx, ask.cy);
+            if (index >= 0) out.put("pose", poses.get(index));
+            JSObject mask = maskOf(result, index);
+            if (mask != null) {
+                mask.put("x", left);
+                mask.put("y", top);
+                mask.put("w", cw);
+                mask.put("h", ch);
+                out.put("mask", mask);
+            }
+            if (ask.greyW > 0 && ask.greyH > 0) {
+                int gx = clampInt(ask.greyX, 0, fw - 1);
+                int gy = clampInt(ask.greyY, 0, fh - 1);
+                int gw = Math.min(ask.greyW, fw - gx);
+                int gh = Math.min(ask.greyH, fh - gy);
+                JSObject grey = new JSObject();
+                grey.put("x", gx);
+                grey.put("y", gy);
+                grey.put("width", gw);
+                grey.put("height", gh);
+                grey.put("data", greyPatch(src, gx, gy, gw, gh));
+                out.put("grey", grey);
+            }
+            return out;
+        } catch (Throwable error) {
+            Log.w(TAG, "precise look", error);
+            // A graph that threw (a lost GPU context) is made again on the next ask.
+            closeQuietly(preciseStill);
+            preciseStill = null;
+            JSObject failed = new JSObject();
+            failed.put("failed", true);
+            return failed;
+        }
+    }
+
+    /** The person nearest (cx, cy) by lib/vision/filters.ts poseCentre: the hips when either is seen, else the shoulders. */
+    private static int nearestPose(PoseLandmarkerResult result, int cw, int ch, int left, int top, double cx, double cy) {
+        if (result == null || result.landmarks().isEmpty()) return -1;
+        if (Double.isNaN(cx) || Double.isNaN(cy) || result.landmarks().size() == 1) return 0;
+        int best = 0;
+        double bestGap = Double.MAX_VALUE;
+        for (int i = 0; i < result.landmarks().size(); i++) {
+            List<NormalizedLandmark> k = result.landmarks().get(i);
+            if (k.size() < 25) continue;
+            boolean hips = seen(k.get(23)) > 0.3f || seen(k.get(24)) > 0.3f;
+            NormalizedLandmark a = k.get(hips ? 23 : 11);
+            NormalizedLandmark b = k.get(hips ? 24 : 12);
+            double x = left + (a.x() + b.x()) / 2.0 * cw;
+            double y = top + (a.y() + b.y()) / 2.0 * ch;
+            double gap = Math.hypot(x - cx, y - cy);
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static float seen(NormalizedLandmark p) {
+        return Math.min(p.visibility().orElse(0f), p.presence().orElse(1f));
+    }
+
+    /**
+     * The frame in grey at 640 px long side, drawn with bilinear filtering like the canvas copy in
+     * components/capture/precise.ts greyFrame, with the same weights.
+     */
+    private JSObject greyOf(Bitmap src) {
+        if (src == null || src.isRecycled()) return null;
+        int w = src.getWidth();
+        int h = src.getHeight();
+        double k = Math.min(1.0, GREY_LONG_SIDE / (double) Math.max(w, h));
+        int gw = (int) Math.round(w * k);
+        int gh = (int) Math.round(h * k);
+        if (gw < 1 || gh < 1) return null;
+        Bitmap from = src;
+        if (gw != w || gh != h) {
+            if (greySmall == null || greySmall.getWidth() != gw || greySmall.getHeight() != gh) {
+                if (greySmall != null) greySmall.recycle();
+                greySmall = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
+                greyCanvas = new Canvas(greySmall);
+            }
+            greyTo.set(0, 0, gw, gh);
+            greyCanvas.drawBitmap(src, null, greyTo, cropPaint);
+            from = greySmall;
+        }
+        int n = gw * gh;
+        if (greyPixels == null || greyPixels.length != n) {
+            greyPixels = new int[n];
+            greyBytes = new byte[n];
+        }
+        from.getPixels(greyPixels, 0, gw, 0, 0, gw, gh);
+        for (int i = 0; i < n; i++) {
+            int p = greyPixels[i];
+            greyBytes[i] = (byte) ((((p >> 16) & 0xff) * 77 + ((p >> 8) & 0xff) * 150 + (p & 0xff) * 29) >> 8);
+        }
+        JSObject out = new JSObject();
+        out.put("width", gw);
+        out.put("height", gh);
+        out.put("scale", gw / (double) w);
+        out.put("data", Base64.encodeToString(greyBytes, Base64.NO_WRAP));
+        return out;
+    }
+
     private void emitFrame(
         int id,
         PoseLandmarkerResult result,
@@ -887,10 +1082,13 @@ public class NativePosePlugin extends Plugin {
         double prepMs,
         double fullMs,
         double zoomMs,
+        double workMs,
         double cameraMs,
         float luma,
         JSObject motion,
-        JSObject zoom
+        JSObject zoom,
+        JSObject precise,
+        JSObject grey
     ) throws JSONException {
         final JSObject data = new JSObject();
         data.put("session", id);
@@ -903,12 +1101,16 @@ public class NativePosePlugin extends Plugin {
         data.put("inferMs", round(fullMs + zoomMs, 10));
         data.put("fullMs", round(fullMs, 10));
         data.put("full", result != null);
+        // Everything this frame cost on the worker: copy, models, precise look, grey copy, ring.
+        data.put("workMs", round(workMs, 10));
         data.put("camMs", round(cameraMs, 10));
         data.put("luma", round(luma, 10));
         data.put("delegate", liveDelegate);
         data.put("poses", posesJson(result, w, h, 0, 0));
         if (motion != null) data.put("motion", motion);
         if (zoom != null) data.put("zoom", zoom);
+        if (precise != null) data.put("precise", precise);
+        if (grey != null) data.put("grey", grey);
         main.post(() -> {
             if (id != session) return;
             data.put("sentRt", SystemClock.elapsedRealtimeNanos() / 1e6);
@@ -997,14 +1199,14 @@ public class NativePosePlugin extends Plugin {
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                         .setResolutionStrategy(new ResolutionStrategy(PREVIEW_SIZE, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build();
-                    ResolutionSelector analysisSize = new ResolutionSelector.Builder()
+                    ResolutionSelector analysisSelector = new ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(new ResolutionStrategy(ANALYSIS_SIZE, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                        .setResolutionStrategy(new ResolutionStrategy(analysisSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                         .build();
                     preview = new Preview.Builder().setResolutionSelector(previewSize).setTargetRotation(rotation).build();
                     preview.setSurfaceProvider(ContextCompat.getMainExecutor(getContext()), this::onSurfaceRequest);
                     analysis = new ImageAnalysis.Builder()
-                        .setResolutionSelector(analysisSize)
+                        .setResolutionSelector(analysisSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .setOutputImageRotationEnabled(true)
@@ -1352,25 +1554,38 @@ public class NativePosePlugin extends Plugin {
         call.resolve(out);
     }
 
+    /**
+     * Copies the frame into the ring at 640 px, reusing the oldest slot's bitmap. A copy is a draw,
+     * not a JPEG: the one still the attempt needs is encoded when keyFrame asks for it. 16-bit
+     * colour halves the ring, so 40 frames at 640 px take about 25 MB.
+     */
     private void pushRing(Bitmap src, long captureRtNs) {
         int longSide = Math.max(src.getWidth(), src.getHeight());
-        float scale = Math.min(1f, 640f / longSide);
-        int w = Math.max(1, Math.round(src.getWidth() * scale));
-        int h = Math.max(1, Math.round(src.getHeight() * scale));
-        Bitmap small = scale >= 0.999f ? src : Bitmap.createScaledBitmap(src, w, h, true);
-        ByteArrayOutputStream out = new ByteArrayOutputStream(48 << 10);
-        small.compress(Bitmap.CompressFormat.JPEG, 70, out);
-        if (small != src) small.recycle();
-        RingShot shot = new RingShot();
+        double scale = Math.min(1.0, RING_LONG_SIDE / (double) longSide);
+        int w = Math.max(1, (int) Math.round(src.getWidth() * scale));
+        int h = Math.max(1, (int) Math.round(src.getHeight() * scale));
+        RingShot shot = ring.size() >= Math.max(1, ringLimit) ? ring.removeFirst() : new RingShot();
+        if (shot.bitmap == null || shot.bitmap.isRecycled() || shot.bitmap.getWidth() != w || shot.bitmap.getHeight() != h) {
+            if (shot.bitmap != null) shot.bitmap.recycle();
+            shot.bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+            shot.canvas = new Canvas(shot.bitmap);
+        }
+        ringTo.set(0, 0, w, h);
+        shot.canvas.drawBitmap(src, null, ringTo, cropPaint);
         shot.captureRtMs = captureRtNs / 1_000_000d;
-        shot.jpeg = out.toByteArray();
-        shot.w = w;
-        shot.h = h;
         ring.addLast(shot);
-        while (ring.size() > Math.max(1, ringLimit)) ring.removeFirst();
     }
 
-    private static void resolveJpeg(PluginCall call, Bitmap still, int quality, double captureRt) {
+    /** Worker thread. */
+    private void clearRing() {
+        for (RingShot shot : ring) {
+            if (shot.bitmap != null) shot.bitmap.recycle();
+        }
+        ring.clear();
+        lastRingNs = 0;
+    }
+
+    private static JSObject jpegOf(Bitmap still, int quality, double captureRt) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(96 << 10);
         still.compress(Bitmap.CompressFormat.JPEG, quality, out);
         JSObject data = new JSObject();
@@ -1378,13 +1593,19 @@ public class NativePosePlugin extends Plugin {
         data.put("width", still.getWidth());
         data.put("height", still.getHeight());
         data.put("captureRt", captureRt);
-        call.resolve(data);
+        return data;
     }
 
-    /** 8-bit person probabilities, row-major, or an empty string when the model returned no mask. */
-    private static String maskBytes(PoseLandmarkerResult result) {
-        if (result == null || !result.segmentationMasks().isPresent() || result.segmentationMasks().get().isEmpty()) return "";
-        MPImage mask = result.segmentationMasks().get().get(0);
+    private static void resolveJpeg(PluginCall call, Bitmap still, int quality, double captureRt) {
+        call.resolve(jpegOf(still, quality, captureRt));
+    }
+
+    /** One person's mask: { data (8-bit probabilities, row-major, base64), width, height }, or null. */
+    private static JSObject maskOf(PoseLandmarkerResult result, int index) {
+        if (result == null || index < 0 || !result.segmentationMasks().isPresent()) return null;
+        List<MPImage> masks = result.segmentationMasks().get();
+        if (index >= masks.size()) return null;
+        MPImage mask = masks.get(index);
         ByteBuffer buffer = ByteBufferExtractor.extract(mask).order(ByteOrder.nativeOrder());
         buffer.rewind();
         int n = mask.getWidth() * mask.getHeight();
@@ -1404,10 +1625,15 @@ public class NativePosePlugin extends Plugin {
             int count = Math.min(n, buffer.remaining());
             buffer.get(bytes, 0, count);
         }
-        return Base64.encodeToString(bytes, Base64.NO_WRAP);
+        JSObject out = new JSObject();
+        out.put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
+        out.put("width", mask.getWidth());
+        out.put("height", mask.getHeight());
+        return out;
     }
 
-    private static String greyBytes(Bitmap src, int x, int y, int w, int h) {
+    /** Full-resolution grey pixels of one rectangle (components/capture/precise.ts greyPatch), base64. */
+    private static String greyPatch(Bitmap src, int x, int y, int w, int h) {
         int[] pixels = new int[w * h];
         src.getPixels(pixels, 0, w, x, y, w, h);
         byte[] grey = new byte[w * h];
@@ -1431,11 +1657,39 @@ public class NativePosePlugin extends Plugin {
         return Math.max(lo, Math.min(hi, value));
     }
 
+    /** One evidence frame: worker thread only. */
     private static final class RingShot {
         double captureRtMs;
-        byte[] jpeg;
-        int w;
-        int h;
+        Bitmap bitmap;
+        Canvas canvas;
+    }
+
+    /** A precise look JS asked for, in analysis-frame pixels. Immutable: the worker reads it lock-free. */
+    private static final class PreciseAsk {
+        final int x;
+        final int y;
+        final int w;
+        final int h;
+        final int greyX;
+        final int greyY;
+        final int greyW;
+        final int greyH;
+        /** The tracked athlete's centre, NaN when there is none. */
+        final double cx;
+        final double cy;
+
+        PreciseAsk(int x, int y, int w, int h, int greyX, int greyY, int greyW, int greyH, double cx, double cy) {
+            this.x = x;
+            this.y = y;
+            this.w = w;
+            this.h = h;
+            this.greyX = greyX;
+            this.greyY = greyY;
+            this.greyW = greyW;
+            this.greyH = greyH;
+            this.cx = cx;
+            this.cy = cy;
+        }
     }
 
     /** A square to look at closer, in analysis-frame pixels. Immutable: the worker reads it lock-free. */

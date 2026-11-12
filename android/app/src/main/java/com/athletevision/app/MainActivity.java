@@ -8,7 +8,7 @@ import com.getcapacitor.PluginHandle;
 
 public class MainActivity extends BridgeActivity {
 
-    /** Native pose prototype (docs/native-pose.md): only debug builds with nativePose=true have this class. */
+    /** Native pose path (docs/native-pose.md): only builds with nativePose=true have this class. */
     private static final String NATIVE_POSE_PLUGIN = "com.athletevision.app.NativePosePlugin";
 
     @Override

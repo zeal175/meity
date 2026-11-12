@@ -5,7 +5,10 @@ the KHOJ Talent Hunt Technical Handbook (October 2026). It is a Next.js static e
 Capacitor 8 shell for Android and iOS.
 
 Pose tracking uses MediaPipe Pose Landmarker. The Lite model runs live and the Full model reads
-still frames. Both ship inside the app, so no test needs a network connection.
+still frames. Both ship inside the app, so no test needs a network connection. On Android the
+camera and both models run natively, through CameraX and MediaPipe's Android library, and the
+capture screen falls back to the WebView if that fails
+([docs/native-pose.md](./docs/native-pose.md)). iPhones and the web run them in the WebView.
 
 ## What it does
 
