@@ -92,6 +92,19 @@ Without `keystore.properties`, Gradle produces `app-release-unsigned.apk`.
 
 ## iOS
 
+### One-command setup (Mac + friend laptop)
+
+From the project root, after Xcode and Node 20+ are installed:
+
+```bash
+npm run setup:ios
+```
+
+That installs npm deps, builds `out/`, runs `cap sync ios`, resolves Swift packages, and opens
+Xcode. Then in Xcode: pick your Team under Signing & Capabilities, select the iPhone, press ▶.
+
+### Manual steps
+
 1. `npx cap sync ios`, then open `ios/App/App.xcodeproj`.
 2. Under Signing & Capabilities, choose your team. The bundle id is `com.athletevision.app`.
 3. Product → Archive → Distribute (TestFlight or Ad Hoc).
@@ -160,3 +173,4 @@ PDF". Do these with the checklist below.
 | `npm run mobile:sync` | Export, then `cap sync` |
 | `npm run mobile:android` | Sync and open Android Studio |
 | `npm run mobile:ios` | Sync and open Xcode |
+| `npm run setup:ios` | Full Mac iOS prep: npm install, web build, sync, SPM resolve, open Xcode |

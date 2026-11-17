@@ -72,6 +72,12 @@ npm run build:web    # static export in out/
 
 Android and iOS builds are covered in [docs/mobile-build.md](./docs/mobile-build.md).
 
+On a Mac, one command prepares Xcode so you only press ▶:
+
+```bash
+npm run setup:ios
+```
+
 ## Status and limits
 
 - **Accuracy figures come from synthetic landmark sequences, not from athletes.** They are produced

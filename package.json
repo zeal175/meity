@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "mobile:sync": "npm run build:web && npx cap sync",
     "mobile:android": "npm run mobile:sync && npx cap open android",
-    "mobile:ios": "npm run mobile:sync && npx cap open ios"
+    "mobile:ios": "npm run mobile:sync && npx cap open ios",
+    "setup:ios": "bash scripts/setup-ios.sh"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
