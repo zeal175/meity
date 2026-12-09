@@ -64,13 +64,25 @@ The app also does the following:
 ## Run
 
 ```bash
+cp .env.example .env.local   # demo reviewer accounts + optional error endpoint
 npm ci
 npm run dev          # http://localhost:3004
+npm run lint         # ESLint
+npm run test         # Vitest unit tests
 npm run check        # domain, analyzer, mark-following and Hindi/Tamil-coverage checks
 npm run build:web    # static export in out/
 ```
 
 Android and iOS builds are covered in [docs/mobile-build.md](./docs/mobile-build.md).
+Contributor workflow and conventional commits: [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+### Docker (web preview)
+
+```bash
+docker build -t athletevision .
+docker run --rm -p 8080:80 athletevision
+# open http://localhost:8080
+```
 
 On a Mac, one command prepares Xcode so you only press ▶:
 
@@ -92,12 +104,18 @@ npm run setup:ios
 - **Not in this build:** APAAR, Aadhaar or NSRS login, a backend, cloud sync and dashboards.
 - **iOS.** The shell, including the native print and keep-awake plugin, has not been compiled
   here because there was no Mac. Android is the tested target.
-- **Signing key.** The release keystore `android/keystore/athletevision-release.jks` is committed
-  for hackathon rebuilds, with the example passwords. Replace it before any store release.
+- **Signing key.** Create a local release keystore and `android/keystore/keystore.properties`
+  from the example file. Keystores are gitignored — never commit them. See
+  [android/keystore/README.md](./android/keystore/README.md).
+- **Demo accounts.** Credentials come from `NEXT_PUBLIC_DEMO_*` in `.env.local` (see `.env.example`).
+  They are not hardcoded in source.
 
 ## Documentation
 
 - [TEST_BATTERY_STATUS.md](./TEST_BATTERY_STATUS.md): each test's method, setup, fouls and check results.
+- [CONTRIBUTING.md](./CONTRIBUTING.md): setup, CI quality gates, conventional commits.
+- [CHANGELOG.md](./CHANGELOG.md): release history.
+- [TECHNICAL_DOCUMENTATION.md](./TECHNICAL_DOCUMENTATION.md): architecture.
 - [TECHNICAL_DOCUMENTATION.md](./TECHNICAL_DOCUMENTATION.md): architecture, vision pipeline, storage, privacy.
 - [REQUIREMENTS_TRACEABILITY.md](./REQUIREMENTS_TRACEABILITY.md): challenge requirements mapped to code.
 - [docs/mobile-build.md](./docs/mobile-build.md): Android APK and iOS builds.

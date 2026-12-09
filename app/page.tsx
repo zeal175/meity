@@ -7,10 +7,10 @@ import { Logo } from "@/components/Icons";
 import { Loading, Phone, ThemeSwitch } from "@/components/Screen";
 import { registerAccount, signInAccount } from "@/lib/actions";
 import {
-  DEMO_ACCOUNTS,
   MIN_PASSWORD,
   findAccount,
   findDemoAccount,
+  getDemoAccounts,
   isValidAadhaar,
   isValidEmail,
   makeAccount,
@@ -78,7 +78,8 @@ export default function SignInPage() {
   if (!email.trim()) problems.email = t("Enter your email.");
   else if (!isValidEmail(email)) problems.email = t("Enter a valid email address.");
   if (!password) problems.password = t("Enter your password.");
-  else if (mode === "register" && password.length < MIN_PASSWORD) problems.password = t("Password must be at least 6 characters.");
+  else if (mode === "register" && password.length < MIN_PASSWORD)
+    problems.password = t("Password must be at least 6 characters.");
   if (mode === "register" && aadhaarId && !isValidAadhaar(aadhaarId)) problems.aadhaar = t("Aadhaar ID has 12 digits.");
   const shown = (field: Field) => (submitted || touched[field] ? problems[field] : undefined);
   const leave = (field: Field) => () => setTouched((current) => ({ ...current, [field]: true }));
@@ -111,7 +112,7 @@ export default function SignInPage() {
       commit((current) => signInAccount(registerAccount(current, made), made));
       return;
     }
-    if (DEMO_ACCOUNTS.some((item) => item.email === email.trim().toLowerCase())) {
+    if (getDemoAccounts().some((item) => item.email === email.trim().toLowerCase())) {
       setError(t("Wrong password for this account."));
       return;
     }
@@ -123,7 +124,7 @@ export default function SignInPage() {
     setSubmitted(true);
     setError("");
     if (Object.keys(problems).length || !role) return;
-    if (findAccount(accounts, email) || DEMO_ACCOUNTS.some((item) => item.email === email.trim().toLowerCase())) {
+    if (findAccount(accounts, email) || getDemoAccounts().some((item) => item.email === email.trim().toLowerCase())) {
       setError(t("An account with this email is already on this phone. Sign in instead."));
       return;
     }
@@ -155,10 +156,22 @@ export default function SignInPage() {
         </div>
         <h1 className="signin-title">{mode === "signin" ? t("Sign in") : t("Create account")}</h1>
         <div className="segment signin-mode" role="tablist" aria-label={t("Sign in or create an account")}>
-          <button type="button" role="tab" aria-selected={mode === "signin"} className={mode === "signin" ? "is-on" : ""} onClick={() => switchMode("signin")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "signin"}
+            className={mode === "signin" ? "is-on" : ""}
+            onClick={() => switchMode("signin")}
+          >
             {t("Sign in")}
           </button>
-          <button type="button" role="tab" aria-selected={mode === "register"} className={mode === "register" ? "is-on" : ""} onClick={() => switchMode("register")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "register"}
+            className={mode === "register" ? "is-on" : ""}
+            onClick={() => switchMode("register")}
+          >
             {t("Create account")}
           </button>
         </div>
@@ -186,37 +199,73 @@ export default function SignInPage() {
                 onBlur={leave("password")}
               />
             </TextField>
-            {error ? <p className="error" role="alert">{error}</p> : null}
-            <details className="demo-ref">
-              <summary>{t("Demo accounts for reviewers")}</summary>
-              <p>
-                {t("Coach")}: coach@athletevision.demo · Coach@123
-                <br />
-                {t("Athlete")}: athlete@athletevision.demo · Athlete@123
+            {error ? (
+              <p className="error" role="alert">
+                {error}
               </p>
-            </details>
+            ) : null}
+            {getDemoAccounts().length > 0 ? (
+              <details className="demo-ref">
+                <summary>{t("Demo accounts for reviewers")}</summary>
+                <p>
+                  {getDemoAccounts().map((account) => (
+                    <span key={account.email}>
+                      {t(account.role === "coach" ? "Coach" : "Athlete")}: {account.email} · {account.password}
+                      <br />
+                    </span>
+                  ))}
+                </p>
+              </details>
+            ) : null}
           </form>
         ) : (
           <form id="register" onSubmit={register} noValidate>
             <div className="field">
               <span className="field-label">
-                {t("I am a")} <b className="req" aria-hidden="true">*</b>
+                {t("I am a")}{" "}
+                <b className="req" aria-hidden="true">
+                  *
+                </b>
               </span>
               <div className="segment role-pick" role="radiogroup" aria-label={t("I am a")}>
-                <button type="button" role="radio" aria-checked={role === "coach"} className={role === "coach" ? "is-on" : ""} onClick={() => setRole("coach")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={role === "coach"}
+                  className={role === "coach" ? "is-on" : ""}
+                  onClick={() => setRole("coach")}
+                >
                   {t("Coach")}
                 </button>
-                <button type="button" role="radio" aria-checked={role === "athlete"} className={role === "athlete" ? "is-on" : ""} onClick={() => setRole("athlete")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={role === "athlete"}
+                  className={role === "athlete" ? "is-on" : ""}
+                  onClick={() => setRole("athlete")}
+                >
                   {t("Athlete")}
                 </button>
               </div>
               {shown("role") ? <span className="field-error">{shown("role")}</span> : null}
             </div>
             <TextField label={t("Full name")} required error={shown("name")}>
-              <input className="input" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} onBlur={leave("name")} />
+              <input
+                className="input"
+                autoComplete="name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                onBlur={leave("name")}
+              />
             </TextField>
             <TextField label={t("School or academy")} required error={shown("organisation")}>
-              <input className="input" autoComplete="organization" value={organisation} onChange={(event) => setOrganisation(event.target.value)} onBlur={leave("organisation")} />
+              <input
+                className="input"
+                autoComplete="organization"
+                value={organisation}
+                onChange={(event) => setOrganisation(event.target.value)}
+                onBlur={leave("organisation")}
+              />
             </TextField>
             <TextField label={t("Email")} required error={shown("email")}>
               <input
@@ -251,7 +300,11 @@ export default function SignInPage() {
                 onBlur={leave("aadhaar")}
               />
             </TextField>
-            {error ? <p className="error" role="alert">{error}</p> : null}
+            {error ? (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            ) : null}
             <p className="form-legend">
               <b className="req">*</b> {t("Required")}
             </p>

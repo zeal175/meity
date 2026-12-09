@@ -28,8 +28,10 @@ android/local.properties
 *.aab
 *.ipa
 android/keystore/*.keystore
+android/keystore/*.jks
 android/keystore/keystore.properties
-!android/keystore/athletevision-release.jks
+coverage/
+.eslintcache
 ios/App/Pods/
 ios/DerivedData/
 .idea/

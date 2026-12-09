@@ -4,9 +4,10 @@ import type { Account, Role } from "./types";
  * Logins and coach approval codes, all on the phone (there is no server in this build).
  *
  * Accounts: an account is registered on this phone with a salted SHA-256 hash of its password,
- * and signing in checks the email and password against those accounts. The two demo accounts
- * below are for evaluators: they are listed as reference text on the sign-in screen and are
- * registered on the phone the first time someone signs in with them.
+ * and signing in checks the email and password against those accounts. Demo accounts for
+ * evaluators are loaded from NEXT_PUBLIC_DEMO_* environment variables (see `.env.example`) so
+ * credentials are never hardcoded in source. They appear on the sign-in screen when configured
+ * and are registered on the phone the first time someone signs in with them.
  *
  * Coach approval between two phones: the athlete's phone shows a request code; the coach types
  * it on their phone, which shows an approval code; the athlete types that back in. The approval
@@ -14,24 +15,51 @@ import type { Account, Role } from "./types";
  * the app, so this is an offline check against mistakes and casual misuse, not a security
  * boundary; a sync service would replace it.
  */
-export const DEMO_ACCOUNTS = [
-  {
-    email: "coach@athletevision.demo",
-    password: "Coach@123",
-    role: "coach" as Role,
-    name: "Demo Coach",
-    organisation: "Demo Academy",
-    aadhaarId: "234567890123",
-  },
-  {
-    email: "athlete@athletevision.demo",
-    password: "Athlete@123",
-    role: "athlete" as Role,
-    name: "Demo Athlete",
-    organisation: "Demo Academy",
-    aadhaarId: "345678901234",
-  },
-] as const;
+
+export interface DemoAccount {
+  email: string;
+  password: string;
+  role: Role;
+  name: string;
+  organisation: string;
+  aadhaarId: string;
+}
+
+function readEnv(name: string): string {
+  if (typeof process === "undefined" || !process.env) return "";
+  return String(process.env[name] ?? "").trim();
+}
+
+/** Demo accounts available when NEXT_PUBLIC_DEMO_* credentials are set at build/dev time. */
+export function getDemoAccounts(): DemoAccount[] {
+  const accounts: DemoAccount[] = [];
+  const coachPassword = readEnv("NEXT_PUBLIC_DEMO_COACH_PASSWORD");
+  const athletePassword = readEnv("NEXT_PUBLIC_DEMO_ATHLETE_PASSWORD");
+  if (coachPassword) {
+    accounts.push({
+      email: readEnv("NEXT_PUBLIC_DEMO_COACH_EMAIL") || "coach@athletevision.demo",
+      password: coachPassword,
+      role: "coach",
+      name: "Demo Coach",
+      organisation: "Demo Academy",
+      aadhaarId: "000000000001",
+    });
+  }
+  if (athletePassword) {
+    accounts.push({
+      email: readEnv("NEXT_PUBLIC_DEMO_ATHLETE_EMAIL") || "athlete@athletevision.demo",
+      password: athletePassword,
+      role: "athlete",
+      name: "Demo Athlete",
+      organisation: "Demo Academy",
+      aadhaarId: "000000000002",
+    });
+  }
+  return accounts;
+}
+
+/** Snapshot of demo accounts for the current process env (empty when unset). */
+export const DEMO_ACCOUNTS: readonly DemoAccount[] = getDemoAccounts();
 
 export const MIN_PASSWORD = 6;
 
@@ -60,7 +88,7 @@ export function maskAadhaar(value: string): string {
 
 export function findDemoAccount(email: string, password: string) {
   const key = normalizeEmail(email);
-  return DEMO_ACCOUNTS.find((item) => item.email === key && item.password === password) ?? null;
+  return getDemoAccounts().find((item) => item.email === key && item.password === password) ?? null;
 }
 
 export function findAccount(accounts: Account[], email: string): Account | null {
@@ -178,7 +206,9 @@ export function sha256Hex(text: string): string {
   const view = new DataView(padded.buffer);
   view.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000));
   view.setUint32(padded.length - 4, bitLen >>> 0);
-  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
   const w = new Uint32Array(64);
   const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
   for (let off = 0; off < padded.length; off += 64) {
