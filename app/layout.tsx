@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Poppins } from "next/font/google";
 import { AppBoot } from "@/components/AppBoot";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Press } from "@/components/Press";
 import { ToastProvider } from "@/components/Toast";
 import { LanguageProvider } from "@/lib/i18n";
@@ -56,8 +57,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <LanguageProvider>
           <StoreProvider>
             <ToastProvider>
-              <Press />
-              <AppBoot>{children}</AppBoot>
+              <ErrorBoundary>
+                <Press />
+                <AppBoot>{children}</AppBoot>
+              </ErrorBoundary>
             </ToastProvider>
           </StoreProvider>
         </LanguageProvider>
