@@ -1,0 +1,9 @@
+.next
+out
+node_modules
+android
+ios
+public/mediapipe
+coverage
+package-lock.json
+*.md

@@ -11,12 +11,31 @@
     "prebuild:web": "node scripts/sync-mediapipe.mjs",
     "build:web": "next build",
     "start": "next start",
+    "lint": "eslint . --max-warnings 200",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs,json,yml,yaml,css}\"",
+    "format:check": "prettier --check \"package.json\" \"eslint.config.mjs\" \"vitest.config.mts\" \"tests/**/*.{ts,tsx}\" \"lib/logger.ts\" \"lib/auth.ts\" \"components/ErrorBoundary.tsx\" \"components/capture/captureHelpers.ts\"",
     "check": "tsx scripts/check.ts && tsx scripts/check-analyzers.ts && tsx scripts/check-anchor.ts && tsx scripts/check-i18n.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit",
+    "audit:ci": "npm audit --audit-level=high",
+    "deps:outdated": "npm outdated || true",
+    "prepare": "husky",
     "mobile:sync": "npm run build:web && npx cap sync",
     "mobile:android": "npm run mobile:sync && npx cap open android",
     "mobile:ios": "npm run mobile:sync && npx cap open ios",
     "setup:ios": "bash scripts/setup-ios.sh"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs}": [
+      "eslint --fix --max-warnings 0",
+      "prettier --write"
+    ],
+    "*.{json,css,yml,yaml}": [
+      "prettier --write"
+    ]
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
@@ -32,10 +51,23 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.0",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/eslintrc": "^3.3.7",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.4",
+    "eslint-config-prettier": "^10.2.0",
+    "husky": "^9.1.7",
+    "jsdom": "^31.0.1",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.2",
     "tsx": "^4.20.5",
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "vitest": "^5.1.2"
   }
 }
